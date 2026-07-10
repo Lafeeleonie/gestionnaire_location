@@ -12,7 +12,9 @@ Application Streamlit en français pour piloter un parc locatif : appartements n
 - Fiche SCI : dénomination, siège social, SIREN/SIRET, capital, RCS et coordonnées, reportés sur les quittances.
 - Navigation par menu vertical ; la page courante est conservée dans l'URL après un rechargement.
 - Révisions de loyer : indices IRL par zone, contrôle des éléments du bail et du DPE, calcul hors charges, lettre PDF et historique des révisions appliquées.
-- Génération d'un projet de bail LaTeX : données de la SCI, du bien, du locataire, conditions financières et clause IRL obligatoire.
+- Génération d'un projet de bail PDF : données de la SCI, du bien, du locataire, conditions financières, clause IRL et clauses essentielles du bail d'habitation.
+- Paramètres de bail du logement : identifiant fiscal, type d'habitat, régime juridique, période de construction, annexes, équipements, chauffage, eau chaude, accès TV/internet et destination.
+- Génération de bail en deux modes : **brouillon** (filigrane et liste des données manquantes) ou **final** (validation bloquante, contrôle PDF, version juridique et archivage horodaté avec hash).
 
 ## Installation (une seule fois)
 
@@ -53,6 +55,10 @@ Lors de la clôture d'un bail, le dernier loyer hors charges est reporté automa
 Le dépôt de garantie est prérempli à un mois de loyer hors charges lors de la création d'un bail, tout en restant modifiable.
 
 Le module aide à préparer la démarche, mais ne remplace pas une vérification du bail et des règles particulières (convention Anah, loi de 1948, etc.). Les références officielles sont Service-Public pour les conditions de révision et l'Insee pour les valeurs d'IRL.
+
+## Bail d'habitation
+
+Le générateur choisit automatiquement la version juridique selon la date de signature : `bail_nu_2025` jusqu'au 30 septembre 2026, puis `bail_nu_2026`. Les annexes se gèrent par bail et la version finale est bloquée lorsque les données ou annexes obligatoires sont manquantes.
 
 ## Structure
 

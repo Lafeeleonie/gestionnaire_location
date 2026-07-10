@@ -54,6 +54,40 @@ def _migrer_noms_anglophones(conn) -> None:
     ajouts = [
         ("biens", "dpe", "CHAR(1) NULL AFTER etage"),
         ("biens", "loyer_base", "DECIMAL(10,2) NULL AFTER dpe"),
+        ("biens", "identifiant_fiscal", "VARCHAR(30) NULL AFTER loyer_base"),
+        ("biens", "type_habitat", "VARCHAR(80) NULL AFTER identifiant_fiscal"),
+        ("biens", "regime_juridique", "VARCHAR(80) NULL AFTER type_habitat"),
+        ("biens", "periode_construction", "VARCHAR(80) NULL AFTER regime_juridique"),
+        ("biens", "parties_annexes", "TEXT NULL AFTER periode_construction"),
+        ("biens", "equipements", "TEXT NULL AFTER parties_annexes"),
+        ("biens", "chauffage", "VARCHAR(100) NULL AFTER equipements"),
+        ("biens", "eau_chaude", "VARCHAR(100) NULL AFTER chauffage"),
+        ("biens", "acces_communication", "TEXT NULL AFTER eau_chaude"),
+        ("biens", "destination_locative", "VARCHAR(150) NULL AFTER acces_communication"),
+        ("biens", "numero_voie", "VARCHAR(20) NULL AFTER adresse"),
+        ("biens", "voie", "VARCHAR(200) NULL AFTER numero_voie"),
+        ("biens", "complement_adresse", "VARCHAR(200) NULL AFTER voie"),
+        ("biens", "batiment", "VARCHAR(50) NULL AFTER complement_adresse"),
+        ("biens", "escalier", "VARCHAR(50) NULL AFTER batiment"),
+        ("biens", "porte_lot", "VARCHAR(50) NULL AFTER escalier"),
+        ("biens", "depenses_energie_min", "DECIMAL(10,2) NULL AFTER dpe"),
+        ("biens", "depenses_energie_max", "DECIMAL(10,2) NULL AFTER depenses_energie_min"),
+        ("biens", "annee_reference_energie", "SMALLINT NULL AFTER depenses_energie_max"),
+        ("baux", "date_signature", "DATE NULL AFTER date_debut"),
+        ("baux", "mode_charges", "VARCHAR(80) NULL AFTER charges_mensuelles"),
+        ("baux", "periodicite_paiement", "VARCHAR(40) NULL AFTER jour_paiement"),
+        ("baux", "terme_paiement", "VARCHAR(40) NULL AFTER periodicite_paiement"),
+        ("baux", "premiere_echeance", "DECIMAL(10,2) NULL AFTER depot_garantie"),
+        ("baux", "periode_premiere_echeance", "VARCHAR(100) NULL AFTER premiere_echeance"),
+        ("baux", "conditions_particulieres", "TEXT NULL AFTER notes"),
+        ("baux", "zone_tendue", "BOOLEAN NOT NULL DEFAULT FALSE AFTER conditions_particulieres"),
+        ("baux", "encadrement_loyer", "BOOLEAN NOT NULL DEFAULT FALSE AFTER zone_tendue"),
+        ("baux", "loyer_reference", "DECIMAL(10,2) NULL AFTER encadrement_loyer"),
+        ("baux", "loyer_reference_majore", "DECIMAL(10,2) NULL AFTER loyer_reference"),
+        ("baux", "complement_loyer", "DECIMAL(10,2) NULL AFTER loyer_reference_majore"),
+        ("baux", "justification_complement", "TEXT NULL AFTER complement_loyer"),
+        ("parametres_sci", "nature_sci", "VARCHAR(30) NULL AFTER forme_juridique"),
+        ("parametres_sci", "representant_legal", "VARCHAR(180) NULL AFTER nature_sci"),
         ("baux", "clause_revision_loyer", "BOOLEAN NOT NULL DEFAULT FALSE AFTER reference_caf"),
         ("baux", "date_revision_loyer", "DATE NULL AFTER clause_revision_loyer"),
         ("baux", "date_dernier_renouvellement", "DATE NULL AFTER date_revision_loyer"),
@@ -77,9 +111,16 @@ def initialise_database() -> None:
             nom VARCHAR(150) NOT NULL,
             type_bien ENUM('Appartement','Meublé','Garage') NOT NULL DEFAULT 'Appartement',
             adresse VARCHAR(255) NOT NULL,
+            numero_voie VARCHAR(20), voie VARCHAR(200), complement_adresse VARCHAR(200),
+            batiment VARCHAR(50), escalier VARCHAR(50), porte_lot VARCHAR(50),
             etage VARCHAR(50),
             dpe CHAR(1),
+            depenses_energie_min DECIMAL(10,2), depenses_energie_max DECIMAL(10,2), annee_reference_energie SMALLINT,
             loyer_base DECIMAL(10,2),
+            identifiant_fiscal VARCHAR(30), type_habitat VARCHAR(80), regime_juridique VARCHAR(80),
+            periode_construction VARCHAR(80), parties_annexes TEXT, equipements TEXT,
+            chauffage VARCHAR(100), eau_chaude VARCHAR(100), acces_communication TEXT,
+            destination_locative VARCHAR(150),
             code_postal VARCHAR(12), ville VARCHAR(100),
             nombre_pieces DECIMAL(4,1), surface DECIMAL(8,2),
             notes TEXT, actif BOOLEAN NOT NULL DEFAULT TRUE,
@@ -96,12 +137,14 @@ def initialise_database() -> None:
         """CREATE TABLE IF NOT EXISTS baux (
             id INT AUTO_INCREMENT PRIMARY KEY,
             bien_id INT NOT NULL, locataire_id INT NOT NULL,
-            date_debut DATE NOT NULL, date_fin DATE NULL,
+            date_debut DATE NOT NULL, date_signature DATE NULL, date_fin DATE NULL,
             loyer_mensuel DECIMAL(10,2) NOT NULL,
-            charges_mensuelles DECIMAL(10,2) NOT NULL DEFAULT 0,
-            jour_paiement TINYINT NOT NULL DEFAULT 5,
-            depot_garantie DECIMAL(10,2) NOT NULL DEFAULT 0,
-            reference_caf VARCHAR(100), notes TEXT,
+            charges_mensuelles DECIMAL(10,2) NOT NULL DEFAULT 0, mode_charges VARCHAR(80),
+            jour_paiement TINYINT NOT NULL DEFAULT 5, periodicite_paiement VARCHAR(40), terme_paiement VARCHAR(40),
+            depot_garantie DECIMAL(10,2) NOT NULL DEFAULT 0, premiere_echeance DECIMAL(10,2), periode_premiere_echeance VARCHAR(100),
+            reference_caf VARCHAR(100), notes TEXT, conditions_particulieres TEXT,
+            zone_tendue BOOLEAN NOT NULL DEFAULT FALSE, encadrement_loyer BOOLEAN NOT NULL DEFAULT FALSE,
+            loyer_reference DECIMAL(10,2), loyer_reference_majore DECIMAL(10,2), complement_loyer DECIMAL(10,2), justification_complement TEXT,
             clause_revision_loyer BOOLEAN NOT NULL DEFAULT FALSE,
             date_revision_loyer DATE NULL,
             date_dernier_renouvellement DATE NULL,
@@ -126,7 +169,7 @@ def initialise_database() -> None:
         """CREATE TABLE IF NOT EXISTS parametres_sci (
             id TINYINT PRIMARY KEY,
             denomination_sociale VARCHAR(180) NOT NULL,
-            forme_juridique VARCHAR(80) NOT NULL DEFAULT 'SCI',
+            forme_juridique VARCHAR(80) NOT NULL DEFAULT 'SCI', nature_sci VARCHAR(30), representant_legal VARCHAR(180),
             siren VARCHAR(14), siret VARCHAR(20), capital_social VARCHAR(80), rcs VARCHAR(150),
             adresse_siege TEXT, email VARCHAR(150), telephone VARCHAR(50),
             mis_a_jour_le TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
@@ -159,6 +202,19 @@ def initialise_database() -> None:
             notes TEXT,
             cree_le TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             CONSTRAINT fk_revision_bail FOREIGN KEY (bail_id) REFERENCES baux(id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+        """CREATE TABLE IF NOT EXISTS annexes_bail (
+            id INT AUTO_INCREMENT PRIMARY KEY, bail_id INT NOT NULL,
+            type_annexe VARCHAR(100) NOT NULL, statut ENUM('requise','non applicable','présente','manquante','expirée') NOT NULL DEFAULT 'manquante',
+            date_expiration DATE NULL, nom_fichier VARCHAR(255) NULL, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE KEY uq_annexe_bail (bail_id,type_annexe),
+            CONSTRAINT fk_annexe_bail FOREIGN KEY (bail_id) REFERENCES baux(id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+        """CREATE TABLE IF NOT EXISTS archives_baux (
+            id INT AUTO_INCREMENT PRIMARY KEY, bail_id INT NOT NULL, version_juridique VARCHAR(80) NOT NULL,
+            mode_generation ENUM('brouillon','final') NOT NULL, hash_contenu CHAR(64) NOT NULL,
+            pdf LONGBLOB NOT NULL, rapport_controle TEXT, genere_le TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            CONSTRAINT fk_archive_bail FOREIGN KEY (bail_id) REFERENCES baux(id)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
     ]
     with get_engine().begin() as conn:
@@ -194,7 +250,7 @@ def first_day(value: date) -> date:
 
 def property_options(active_only: bool = False) -> pd.DataFrame:
     clause = "WHERE actif = TRUE" if active_only else ""
-    return query(f"SELECT id, nom AS name, type_bien AS property_type, adresse AS address, etage AS floor, dpe, loyer_base AS base_rent, code_postal AS postal_code, ville AS city, nombre_pieces AS rooms, surface, notes, actif AS active FROM biens {clause} ORDER BY nom")
+    return query(f"SELECT id, nom AS name, type_bien AS property_type, adresse AS address, etage AS floor, dpe, loyer_base AS base_rent, identifiant_fiscal, type_habitat, regime_juridique, periode_construction, parties_annexes, equipements, chauffage, eau_chaude, acces_communication, destination_locative, numero_voie, voie, complement_adresse, batiment, escalier, porte_lot, depenses_energie_min, depenses_energie_max, annee_reference_energie, code_postal AS postal_code, ville AS city, nombre_pieces AS rooms, surface, notes, actif AS active FROM biens {clause} ORDER BY nom")
 
 
 def tenant_options(active_only: bool = False) -> pd.DataFrame:
@@ -221,13 +277,19 @@ def leases_for_month(month: date) -> pd.DataFrame:
 
 def active_leases() -> pd.DataFrame:
     return query(
-        """SELECT l.id, l.date_debut AS start_date, l.date_fin AS end_date,
+        """SELECT l.id, l.date_debut AS start_date, l.date_signature, l.date_fin AS end_date,
                   l.loyer_mensuel AS monthly_rent, l.charges_mensuelles AS monthly_charges,
-                  l.jour_paiement AS payment_day, l.depot_garantie AS deposit, l.clause_revision_loyer,
+                  l.mode_charges, l.jour_paiement AS payment_day, l.periodicite_paiement, l.terme_paiement,
+                  l.depot_garantie AS deposit, l.premiere_echeance, l.periode_premiere_echeance, l.conditions_particulieres,
+                  l.zone_tendue, l.encadrement_loyer, l.loyer_reference, l.loyer_reference_majore, l.complement_loyer, l.justification_complement, l.clause_revision_loyer,
                   l.date_revision_loyer, l.date_dernier_renouvellement, l.zone_irl, l.indice_irl_reference,
                   l.periode_irl_reference, p.dpe, p.type_bien AS property_type,
                   p.nom AS property_name, p.adresse AS address, p.etage AS floor, p.code_postal AS postal_code,
-                  p.ville AS city, p.surface, p.nombre_pieces AS rooms, t.prenom AS first_name, t.nom AS last_name,
+                  p.ville AS city, p.numero_voie, p.voie, p.complement_adresse, p.batiment, p.escalier, p.porte_lot,
+                  p.surface, p.nombre_pieces AS rooms, p.identifiant_fiscal, p.type_habitat,
+                  p.regime_juridique, p.periode_construction, p.parties_annexes, p.equipements, p.chauffage,
+                  p.eau_chaude, p.acces_communication, p.destination_locative, p.depenses_energie_min, p.depenses_energie_max, p.annee_reference_energie,
+                  t.prenom AS first_name, t.nom AS last_name, t.email, t.telephone AS phone,
                   (l.loyer_mensuel + l.charges_mensuelles) AS due_amount
            FROM baux l JOIN biens p ON p.id=l.bien_id JOIN locataires t ON t.id=l.locataire_id
            WHERE l.actif=TRUE ORDER BY p.nom, t.nom"""
@@ -236,20 +298,20 @@ def active_leases() -> pd.DataFrame:
 
 def organisation() -> dict:
     """Renvoie les informations de la SCI, avec des valeurs sûres si non renseignées."""
-    data = query("""SELECT denomination_sociale AS legal_name, forme_juridique AS legal_form,
+    data = query("""SELECT denomination_sociale AS legal_name, forme_juridique AS legal_form, nature_sci, representant_legal,
                           siren, siret, capital_social AS capital, rcs, adresse_siege AS address,
                           email, telephone AS phone FROM parametres_sci WHERE id=1""")
     if data.empty:
-        return {"legal_name": "", "legal_form": "SCI", "siren": "", "siret": "", "capital": "", "rcs": "", "address": "", "email": "", "phone": ""}
+        return {"legal_name": "", "legal_form": "SCI", "nature_sci": "", "representant_legal": "", "siren": "", "siret": "", "capital": "", "rcs": "", "address": "", "email": "", "phone": ""}
     return data.iloc[0].fillna("").to_dict()
 
 
 def sauvegarder_organisation(details: dict) -> None:
     """Crée ou met à jour l'unique fiche de la société bailleresse."""
     execute(
-        """INSERT INTO parametres_sci (id,denomination_sociale,forme_juridique,siren,siret,capital_social,rcs,adresse_siege,email,telephone)
-           VALUES (1,:legal_name,:legal_form,:siren,:siret,:capital,:rcs,:address,:email,:phone)
-           ON DUPLICATE KEY UPDATE denomination_sociale=VALUES(denomination_sociale),forme_juridique=VALUES(forme_juridique),
+        """INSERT INTO parametres_sci (id,denomination_sociale,forme_juridique,nature_sci,representant_legal,siren,siret,capital_social,rcs,adresse_siege,email,telephone)
+           VALUES (1,:legal_name,:legal_form,:nature_sci,:representant_legal,:siren,:siret,:capital,:rcs,:address,:email,:phone)
+           ON DUPLICATE KEY UPDATE denomination_sociale=VALUES(denomination_sociale),forme_juridique=VALUES(forme_juridique),nature_sci=VALUES(nature_sci),representant_legal=VALUES(representant_legal),
            siren=VALUES(siren),siret=VALUES(siret),capital_social=VALUES(capital_social),rcs=VALUES(rcs),
            adresse_siege=VALUES(adresse_siege),email=VALUES(email),telephone=VALUES(telephone)""",
         details,
@@ -299,3 +361,24 @@ def appliquer_revision_loyer(revision_id: int) -> None:
             raise ValueError("Cette révision ne peut pas être appliquée.")
         conn.execute(text("UPDATE baux SET loyer_mensuel=:loyer WHERE id=:bail_id"), {"loyer": revision["loyer_apres"], "bail_id": revision["bail_id"]})
         conn.execute(text("UPDATE revisions_loyer SET statut='Appliquée' WHERE id=:id"), {"id": revision_id})
+
+
+def annexes_du_bail(bail_id: int) -> pd.DataFrame:
+    return query("SELECT id, type_annexe, statut, date_expiration, nom_fichier FROM annexes_bail WHERE bail_id=:id ORDER BY type_annexe", {"id": bail_id})
+
+
+def sauvegarder_annexe_bail(bail_id: int, type_annexe: str, statut: str, date_expiration=None, nom_fichier: str = "") -> None:
+    execute(
+        """INSERT INTO annexes_bail (bail_id,type_annexe,statut,date_expiration,nom_fichier)
+           VALUES (:bail_id,:type_annexe,:statut,:date_expiration,:nom_fichier)
+           ON DUPLICATE KEY UPDATE statut=VALUES(statut),date_expiration=VALUES(date_expiration),nom_fichier=VALUES(nom_fichier)""",
+        {"bail_id": bail_id, "type_annexe": type_annexe, "statut": statut, "date_expiration": date_expiration, "nom_fichier": nom_fichier},
+    )
+
+
+def archiver_bail_final(bail_id: int, version_juridique: str, mode: str, hash_contenu: str, pdf: bytes, rapport: dict) -> None:
+    execute(
+        """INSERT INTO archives_baux (bail_id,version_juridique,mode_generation,hash_contenu,pdf,rapport_controle)
+           VALUES (:bail_id,:version,:mode,:hash,:pdf,:report)""",
+        {"bail_id": bail_id, "version": version_juridique, "mode": mode, "hash": hash_contenu, "pdf": pdf, "report": str(rapport)},
+    )

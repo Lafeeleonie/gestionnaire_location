@@ -10,9 +10,9 @@ import streamlit as st
 from metier.database import (
     active_leases, execute, first_day, initialise_database, leases_for_month,
     appliquer_revision_loyer, enregistrer_revision_loyer, historique_revisions_loyer, indices_irl,
-    dernier_indice_irl, marquer_lettre_preparee, organisation, property_options, query, sauvegarder_organisation, scalar, tenant_options,
+    annexes_du_bail, archiver_bail_final, dernier_indice_irl, marquer_lettre_preparee, organisation, property_options, query, sauvegarder_annexe_bail, sauvegarder_organisation, scalar, tenant_options,
 )
-from metier.bail import make_lease_tex
+from metier.bail import AnnexData, generate_lease_document
 from metier.quittances import make_receipt, make_revision_letter
 from metier.rapprochement import identifiant_transaction, lire_operations_positives, normalise, proposition_bail
 from metier.revision_loyer import ZONES_IRL, calculer_loyer_revise, en_date, verifier_revision
@@ -173,15 +173,46 @@ def properties() -> None:
             rooms = st.number_input("Nombre de pièces", min_value=0.0, step=0.5)
             base_rent = st.number_input("Loyer de base hors charges (€)", min_value=0.0, step=10.0)
             notes = st.text_area("Notes")
+            with st.expander("Caractéristiques utilisées dans le bail"):
+                fiscal_id = st.text_input("Identifiant fiscal du logement")
+                a1, a2, a3 = st.columns(3)
+                street_number = a1.text_input("Numéro de voie", placeholder="Ex. 4")
+                street_name = a2.text_input("Voie", placeholder="Ex. rue Voltaire")
+                address_complement = a3.text_input("Complément d'adresse")
+                a4, a5, a6 = st.columns(3)
+                building = a4.text_input("Bâtiment")
+                staircase = a5.text_input("Escalier")
+                door = a6.text_input("Porte / lot")
+                c7, c8, c9 = st.columns(3)
+                habitat_type = c7.selectbox("Type d'habitat", ["Immeuble collectif", "Maison individuelle", "À compléter"])
+                legal_regime = c8.selectbox("Régime juridique", ["Copropriété", "Mono-propriété", "À compléter"])
+                construction_period = c9.selectbox("Période de construction", ["Avant 1949", "1949 à 1974", "1975 à 1989", "1990 à 2005", "Depuis 2006", "À compléter"])
+                annexes = st.text_area("Parties annexes", placeholder="Ex. terrasse, balcon, cave, jardin")
+                equipment = st.text_area("Équipements", placeholder="Ex. cuisine équipée, douche, VMC")
+                c10, c11 = st.columns(2)
+                heating = c10.text_input("Production de chauffage", placeholder="Ex. individuelle électrique")
+                hot_water = c11.text_input("Production d'eau chaude", placeholder="Ex. individuelle électrique")
+                communication = st.text_input("Accès TV / internet", placeholder="Ex. fibre, TNT")
+                destination = st.text_input("Destination des locaux", value="Habitation principale")
+                e1, e2, e3 = st.columns(3)
+                energy_min = e1.number_input("Dépenses énergie min. (€)", min_value=0.0, step=10.0)
+                energy_max = e2.number_input("Dépenses énergie max. (€)", min_value=0.0, step=10.0)
+                energy_year = e3.number_input("Année de référence énergie", min_value=1900, max_value=2100, value=date.today().year)
             if st.form_submit_button("Créer le bien", type="primary"):
                 if not name or not address:
                     st.warning("Le nom et l'adresse sont obligatoires.")
                 else:
                     execute(
-                        """INSERT INTO biens (nom,type_bien,adresse,etage,dpe,loyer_base,code_postal,ville,nombre_pieces,surface,notes)
-                           VALUES (:name,:type,:address,:floor,:dpe,:base_rent,:postal_code,:city,:rooms,:surface,:notes)""",
+                        """INSERT INTO biens (nom,type_bien,adresse,etage,dpe,loyer_base,code_postal,ville,nombre_pieces,surface,notes,
+                           identifiant_fiscal,type_habitat,regime_juridique,periode_construction,parties_annexes,equipements,chauffage,eau_chaude,acces_communication,destination_locative,numero_voie,voie,complement_adresse,batiment,escalier,porte_lot,depenses_energie_min,depenses_energie_max,annee_reference_energie)
+                           VALUES (:name,:type,:address,:floor,:dpe,:base_rent,:postal_code,:city,:rooms,:surface,:notes,
+                           :fiscal_id,:habitat_type,:legal_regime,:construction_period,:annexes,:equipment,:heating,:hot_water,:communication,:destination,:street_number,:street_name,:address_complement,:building,:staircase,:door,:energy_min,:energy_max,:energy_year)""",
                         {"name": name, "type": prop_type, "address": address, "postal_code": postal_code,
-                         "floor": floor, "dpe": None if dpe == "Non renseigné" else dpe, "base_rent": base_rent or None, "city": city, "rooms": rooms or None, "surface": surface or None, "notes": notes},
+                         "floor": floor, "dpe": None if dpe == "Non renseigné" else dpe, "base_rent": base_rent or None, "city": city, "rooms": rooms or None, "surface": surface or None, "notes": notes,
+                         "fiscal_id": fiscal_id, "habitat_type": habitat_type, "legal_regime": legal_regime, "construction_period": construction_period,
+                         "annexes": annexes, "equipment": equipment, "heating": heating, "hot_water": hot_water, "communication": communication, "destination": destination,
+                         "street_number": street_number, "street_name": street_name, "address_complement": address_complement, "building": building, "staircase": staircase, "door": door,
+                         "energy_min": energy_min or None, "energy_max": energy_max or None, "energy_year": energy_year},
                     )
                     st.success("Bien créé.")
                     st.rerun()
@@ -212,15 +243,53 @@ def properties() -> None:
                 rooms = st.number_input("Nombre de pièces", min_value=0.0, value=nombre_ou_zero(row["rooms"]), step=0.5)
                 base_rent = st.number_input("Loyer de base hors charges (€)", min_value=0.0, value=nombre_ou_zero(row["base_rent"]), step=10.0)
                 notes = st.text_area("Notes", value=texte_ou_vide(row["notes"]))
+                with st.expander("Caractéristiques utilisées dans le bail"):
+                    fiscal_id = st.text_input("Identifiant fiscal du logement", value=texte_ou_vide(row["identifiant_fiscal"]))
+                    a1, a2, a3 = st.columns(3)
+                    street_number = a1.text_input("Numéro de voie", value=texte_ou_vide(row["numero_voie"]))
+                    street_name = a2.text_input("Voie", value=texte_ou_vide(row["voie"]))
+                    address_complement = a3.text_input("Complément d'adresse", value=texte_ou_vide(row["complement_adresse"]))
+                    a4, a5, a6 = st.columns(3)
+                    building = a4.text_input("Bâtiment", value=texte_ou_vide(row["batiment"]))
+                    staircase = a5.text_input("Escalier", value=texte_ou_vide(row["escalier"]))
+                    door = a6.text_input("Porte / lot", value=texte_ou_vide(row["porte_lot"]))
+                    c7, c8, c9 = st.columns(3)
+                    habitat_options = ["Immeuble collectif", "Maison individuelle", "À compléter"]
+                    regime_options = ["Copropriété", "Mono-propriété", "À compléter"]
+                    construction_options = ["Avant 1949", "1949 à 1974", "1975 à 1989", "1990 à 2005", "Depuis 2006", "À compléter"]
+                    habitat_value = texte_ou_vide(row["type_habitat"])
+                    regime_value = texte_ou_vide(row["regime_juridique"])
+                    construction_value = texte_ou_vide(row["periode_construction"])
+                    habitat_type = c7.selectbox("Type d'habitat", habitat_options, index=habitat_options.index(habitat_value) if habitat_value in habitat_options else 2)
+                    legal_regime = c8.selectbox("Régime juridique", regime_options, index=regime_options.index(regime_value) if regime_value in regime_options else 2)
+                    construction_period = c9.selectbox("Période de construction", construction_options, index=construction_options.index(construction_value) if construction_value in construction_options else 5)
+                    annexes = st.text_area("Parties annexes", value=texte_ou_vide(row["parties_annexes"]))
+                    equipment = st.text_area("Équipements", value=texte_ou_vide(row["equipements"]))
+                    c10, c11 = st.columns(2)
+                    heating = c10.text_input("Production de chauffage", value=texte_ou_vide(row["chauffage"]))
+                    hot_water = c11.text_input("Production d'eau chaude", value=texte_ou_vide(row["eau_chaude"]))
+                    communication = st.text_input("Accès TV / internet", value=texte_ou_vide(row["acces_communication"]))
+                    destination = st.text_input("Destination des locaux", value=texte_ou_vide(row["destination_locative"]) or "Habitation principale")
+                    e1, e2, e3 = st.columns(3)
+                    energy_min = e1.number_input("Dépenses énergie min. (€)", min_value=0.0, value=nombre_ou_zero(row["depenses_energie_min"]), step=10.0)
+                    energy_max = e2.number_input("Dépenses énergie max. (€)", min_value=0.0, value=nombre_ou_zero(row["depenses_energie_max"]), step=10.0)
+                    energy_year = e3.number_input("Année de référence énergie", min_value=1900, max_value=2100, value=int(nombre_ou_zero(row["annee_reference_energie"]) or date.today().year))
                 active = st.checkbox("Bien actif", value=bool(row["active"]))
                 if st.form_submit_button("Enregistrer les modifications"):
                     execute(
                         """UPDATE biens SET nom=:name,type_bien=:type,adresse=:address,etage=:floor,dpe=:dpe,loyer_base=:base_rent,
-                           code_postal=:postal_code,ville=:city,nombre_pieces=:rooms,surface=:surface,notes=:notes,actif=:active
+                           code_postal=:postal_code,ville=:city,nombre_pieces=:rooms,surface=:surface,notes=:notes,actif=:active,
+                           identifiant_fiscal=:fiscal_id,type_habitat=:habitat_type,regime_juridique=:legal_regime,periode_construction=:construction_period,
+                           parties_annexes=:annexes,equipements=:equipment,chauffage=:heating,eau_chaude=:hot_water,acces_communication=:communication,destination_locative=:destination,
+                           numero_voie=:street_number,voie=:street_name,complement_adresse=:address_complement,batiment=:building,escalier=:staircase,porte_lot=:door,depenses_energie_min=:energy_min,depenses_energie_max=:energy_max,annee_reference_energie=:energy_year
                            WHERE id=:id""",
                         {"id": int(target), "name": name, "type": prop_type, "address": address, "floor": floor, "dpe": None if dpe == "Non renseigné" else dpe, "base_rent": base_rent or None,
                          "postal_code": postal_code, "city": city, "rooms": rooms or None,
-                         "surface": surface or None, "notes": notes, "active": active},
+                         "surface": surface or None, "notes": notes, "active": active, "fiscal_id": fiscal_id,
+                         "habitat_type": habitat_type, "legal_regime": legal_regime, "construction_period": construction_period,
+                         "annexes": annexes, "equipment": equipment, "heating": heating, "hot_water": hot_water, "communication": communication, "destination": destination,
+                         "street_number": street_number, "street_name": street_name, "address_complement": address_complement, "building": building, "staircase": staircase, "door": door,
+                         "energy_min": energy_min or None, "energy_max": energy_max or None, "energy_year": energy_year},
                     )
                     st.success("Bien mis à jour.")
                     st.rerun()
@@ -332,7 +401,15 @@ def leases() -> None:
         monthly_rent = c5.number_input("Loyer hors charges (€) *", min_value=0.0, value=default_rent, step=10.0, key=f"monthly_rent_{property_id}")
         monthly_charges = c6.number_input("Charges mensuelles (€)", min_value=0.0, step=10.0)
         payment_day = c7.number_input("Jour habituel de paiement", min_value=1, max_value=28, value=5)
+        c12, c13, c14 = st.columns(3)
+        charges_mode = c12.selectbox("Mode de charges", ["Provision avec régularisation annuelle", "Forfait de charges"])
+        periodicity = c13.selectbox("Périodicité", ["Mensuelle"])
+        payment_term = c14.selectbox("Terme de paiement", ["À échoir", "À terme échu"])
         deposit = st.number_input("Dépôt de garantie (€)", min_value=0.0, value=monthly_rent, step=10.0, key=f"deposit_{property_id}", help="Prérempli avec un mois de loyer hors charges ; ajustable si nécessaire.")
+        c15, c16 = st.columns(2)
+        signature_date = c15.date_input("Date de signature", value=date.today())
+        first_payment = c16.number_input("Première échéance (€)", min_value=0.0, value=monthly_rent + monthly_charges, step=10.0)
+        first_period = st.text_input("Période de la première échéance", value=start_date.strftime("%B %Y"))
         caf_reference = st.text_input("Référence CAF (facultative)")
         st.caption("Une clause de révision annuelle selon l'IRL INSEE sera systématiquement intégrée au bail.")
         c8, c9 = st.columns(2)
@@ -350,13 +427,14 @@ def leases() -> None:
             else:
                 irl = dernier_indice_irl(zone_irl)
                 execute(
-                    """INSERT INTO baux (bien_id,locataire_id,date_debut,date_fin,loyer_mensuel,charges_mensuelles,
-                       jour_paiement,depot_garantie,reference_caf,clause_revision_loyer,date_revision_loyer,date_dernier_renouvellement,zone_irl,indice_irl_reference,periode_irl_reference,notes)
-                       VALUES (:property_id,:tenant_id,:start_date,:end_date,:monthly_rent,:monthly_charges,
-                       :payment_day,:deposit,:caf_reference,TRUE,:revision_date,:renewal_date,:zone_irl,:irl_value,:irl_period,:notes)""",
+                    """INSERT INTO baux (bien_id,locataire_id,date_debut,date_signature,date_fin,loyer_mensuel,charges_mensuelles,mode_charges,
+                       jour_paiement,periodicite_paiement,terme_paiement,depot_garantie,premiere_echeance,periode_premiere_echeance,reference_caf,clause_revision_loyer,date_revision_loyer,date_dernier_renouvellement,zone_irl,indice_irl_reference,periode_irl_reference,notes)
+                       VALUES (:property_id,:tenant_id,:start_date,:signature,:end_date,:monthly_rent,:monthly_charges,:charges_mode,
+                       :payment_day,:periodicity,:payment_term,:deposit,:first_payment,:first_period,:caf_reference,TRUE,:revision_date,:renewal_date,:zone_irl,:irl_value,:irl_period,:notes)""",
                     {"property_id": property_id, "tenant_id": tenant_id, "start_date": start_date,
                      "end_date": end_date, "monthly_rent": monthly_rent, "monthly_charges": monthly_charges,
-                     "payment_day": payment_day, "deposit": deposit, "caf_reference": caf_reference,
+                     "signature": signature_date, "charges_mode": charges_mode, "payment_day": payment_day, "periodicity": periodicity, "payment_term": payment_term,
+                     "deposit": deposit, "first_payment": first_payment, "first_period": first_period, "caf_reference": caf_reference,
                      "revision_date": revision_date, "renewal_date": renewal_date, "zone_irl": zone_irl,
                      "irl_value": float(irl["valeur"]) if irl else None,
                      "irl_period": f"T{irl['trimestre']} {irl['annee']}" if irl else None, "notes": notes},
@@ -407,12 +485,44 @@ def leases() -> None:
             st.success("Référence IRL mise à jour.")
             st.rerun()
         details_sci = organisation()
-        if not details_sci["legal_name"] or not details_sci["address"]:
-            st.warning("Renseignez les coordonnées de la SCI avant d'éditer un bail.")
-        else:
-            tex = make_lease_tex(bail_document, details_sci)
+        annexe_types = ["notice d'information", "état des lieux d'entrée", "dossier de diagnostic technique", "attestation d'assurance", "DPE", "règlement de copropriété", "ERP", "plomb", "électricité", "gaz", "diagnostic bruit", "grille de vétusté", "acte de cautionnement"]
+        existing_annexes = annexes_du_bail(int(document_bail))
+        with st.expander("Annexes du bail"):
+            with st.form("lease_annexes"):
+                annex_values = {}
+                for annex_type in annexe_types:
+                    current_annex = existing_annexes[existing_annexes.type_annexe == annex_type]
+                    status = current_annex.statut.iloc[0] if not current_annex.empty else "manquante"
+                    expiration = current_annex.date_expiration.iloc[0] if not current_annex.empty else None
+                    c1, c2, c3 = st.columns([2.2, 1.5, 2])
+                    c1.write(annex_type)
+                    annex_values[annex_type] = (
+                        c2.selectbox("Statut", ["requise", "non applicable", "présente", "manquante", "expirée"], index=["requise", "non applicable", "présente", "manquante", "expirée"].index(status), key=f"annex_status_{document_bail}_{annex_type}"),
+                        c3.date_input("Expiration", value=expiration, key=f"annex_exp_{document_bail}_{annex_type}", label_visibility="collapsed"),
+                    )
+                if st.form_submit_button("Enregistrer les annexes"):
+                    for annex_type, (status, expiration) in annex_values.items():
+                        sauvegarder_annexe_bail(int(document_bail), annex_type, status, expiration)
+                    st.success("Annexes enregistrées.")
+                    st.rerun()
+
+        mode_label = st.radio("Mode de génération", ["Brouillon", "Final"], horizontal=True)
+        mode = "brouillon" if mode_label == "Brouillon" else "final"
+        db_annexes = annexes_du_bail(int(document_bail))
+        annexes = [AnnexData(row.type_annexe, row.statut, row.date_expiration, row.nom_fichier or "") for _, row in db_annexes.iterrows()]
+        pdf, validation, report, template = generate_lease_document(bail_document, details_sci, annexes, mode)
+        for warning in validation.warnings:
+            st.warning(warning)
+        for error in validation.errors:
+            st.error(error)
+        if report:
+            st.caption(f"Contrôle PDF : {report.get('pages', 0)} page(s), version {template.identifier}, hash {report.get('hash', '')[:12]}…")
+        if pdf:
             filename = re.sub(r"[^a-zA-Z0-9_-]", "_", str(bail_document.property_name))
-            st.download_button("Télécharger le bail LaTeX (.tex)", data=tex, file_name=f"bail_{filename}.tex", mime="application/x-tex")
+            st.download_button(f"Télécharger le bail {mode_label.lower()} PDF", data=pdf, file_name=f"bail_{filename}_{mode}.pdf", mime="application/pdf", type="primary")
+            if mode == "final" and st.button("Archiver définitivement ce bail"):
+                archiver_bail_final(int(document_bail), template.identifier, mode, report["hash"], pdf, report)
+                st.success("Bail final archivé avec son hash et sa version juridique.")
 
 
 def rent_revisions() -> None:
@@ -633,6 +743,8 @@ def settings_sci() -> None:
         c1, c2 = st.columns(2)
         legal_name = c1.text_input("Dénomination sociale *", value=details["legal_name"])
         legal_form = c2.selectbox("Forme juridique", formes, index=formes.index(details["legal_form"]) if details["legal_form"] in formes else 0)
+        sci_nature = st.selectbox("Nature de la SCI", ["", "familiale", "non familiale"], index=["", "familiale", "non familiale"].index(details["nature_sci"]) if details["nature_sci"] in ["", "familiale", "non familiale"] else 0, help="À renseigner explicitement : elle détermine la durée légale du bail.")
+        representative = st.text_input("Représentant légal", value=details["representant_legal"])
         c3, c4 = st.columns(2)
         siren = c3.text_input("SIREN", value=details["siren"], help="9 chiffres. Il identifie la société.")
         siret = c4.text_input("SIRET", value=details["siret"], help="14 chiffres. Il identifie l'établissement.")
@@ -653,7 +765,7 @@ def settings_sci() -> None:
             elif siret_clean and len(siret_clean) != 14:
                 st.warning("Le SIRET doit contenir 14 chiffres.")
             else:
-                sauvegarder_organisation({"legal_name": legal_name, "legal_form": legal_form, "siren": siren_clean, "siret": siret_clean, "capital": capital, "rcs": rcs, "address": address, "email": email, "phone": phone})
+                sauvegarder_organisation({"legal_name": legal_name, "legal_form": legal_form, "nature_sci": sci_nature, "representant_legal": representative, "siren": siren_clean, "siret": siret_clean, "capital": capital, "rcs": rcs, "address": address, "email": email, "phone": phone})
                 st.success("Informations de la SCI enregistrées.")
                 st.rerun()
 
