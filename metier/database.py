@@ -47,6 +47,24 @@ def _migrer_noms_anglophones(conn) -> None:
             if ancien in existe and nouveau not in existe:
                 conn.execute(text(f"ALTER TABLE `{table}` CHANGE COLUMN `{ancien}` `{nouveau}` {definition}"))
 
+    colonnes_biens = set(conn.execute(text("SELECT column_name FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name='biens'")).scalars())
+    if "etage" not in colonnes_biens and colonnes_biens:
+        conn.execute(text("ALTER TABLE biens ADD COLUMN etage VARCHAR(50) NULL AFTER adresse"))
+
+    ajouts = [
+        ("biens", "dpe", "CHAR(1) NULL AFTER etage"),
+        ("baux", "clause_revision_loyer", "BOOLEAN NOT NULL DEFAULT FALSE AFTER reference_caf"),
+        ("baux", "date_revision_loyer", "DATE NULL AFTER clause_revision_loyer"),
+        ("baux", "date_dernier_renouvellement", "DATE NULL AFTER date_revision_loyer"),
+        ("baux", "zone_irl", "VARCHAR(20) NOT NULL DEFAULT 'Métropole' AFTER date_revision_loyer"),
+        ("revisions_loyer", "periode_indice_ancien", "VARCHAR(20) NULL AFTER indice_ancien"),
+        ("revisions_loyer", "periode_indice_nouveau", "VARCHAR(20) NULL AFTER indice_nouveau"),
+    ]
+    for table, colonne, definition in ajouts:
+        colonnes = set(conn.execute(text("SELECT column_name FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name=:table"), {"table": table}).scalars())
+        if colonnes and colonne not in colonnes:
+            conn.execute(text(f"ALTER TABLE `{table}` ADD COLUMN `{colonne}` {definition}"))
+
 
 def initialise_database() -> None:
     """Crée les tables au premier démarrage, sans écraser les données."""
@@ -56,6 +74,8 @@ def initialise_database() -> None:
             nom VARCHAR(150) NOT NULL,
             type_bien ENUM('Appartement','Meublé','Garage') NOT NULL DEFAULT 'Appartement',
             adresse VARCHAR(255) NOT NULL,
+            etage VARCHAR(50),
+            dpe CHAR(1),
             code_postal VARCHAR(12), ville VARCHAR(100),
             nombre_pieces DECIMAL(4,1), surface DECIMAL(8,2),
             notes TEXT, actif BOOLEAN NOT NULL DEFAULT TRUE,
@@ -78,6 +98,10 @@ def initialise_database() -> None:
             jour_paiement TINYINT NOT NULL DEFAULT 5,
             depot_garantie DECIMAL(10,2) NOT NULL DEFAULT 0,
             reference_caf VARCHAR(100), notes TEXT,
+            clause_revision_loyer BOOLEAN NOT NULL DEFAULT FALSE,
+            date_revision_loyer DATE NULL,
+            date_dernier_renouvellement DATE NULL,
+            zone_irl VARCHAR(20) NOT NULL DEFAULT 'Métropole',
             actif BOOLEAN NOT NULL DEFAULT TRUE,
             cree_le TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             CONSTRAINT fk_bail_bien FOREIGN KEY (bien_id) REFERENCES biens(id),
@@ -101,11 +125,47 @@ def initialise_database() -> None:
             adresse_siege TEXT, email VARCHAR(150), telephone VARCHAR(50),
             mis_a_jour_le TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+        """CREATE TABLE IF NOT EXISTS indices_irl (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            zone_irl VARCHAR(20) NOT NULL,
+            annee SMALLINT NOT NULL,
+            trimestre TINYINT NOT NULL,
+            valeur DECIMAL(8,2) NOT NULL,
+            date_publication DATE NULL,
+            source VARCHAR(255),
+            cree_le TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE KEY uq_indice_irl (zone_irl, annee, trimestre)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+        """CREATE TABLE IF NOT EXISTS revisions_loyer (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            bail_id INT NOT NULL,
+            date_revision DATE NOT NULL,
+            date_effet DATE NOT NULL,
+            indice_ancien DECIMAL(8,2) NOT NULL,
+            indice_nouveau DECIMAL(8,2) NOT NULL,
+            periode_indice_ancien VARCHAR(20) NULL,
+            periode_indice_nouveau VARCHAR(20) NULL,
+            loyer_avant DECIMAL(10,2) NOT NULL,
+            loyer_apres DECIMAL(10,2) NOT NULL,
+            variation DECIMAL(10,2) NOT NULL,
+            statut ENUM('Brouillon','Lettre préparée','Appliquée','Abandonnée') NOT NULL DEFAULT 'Brouillon',
+            lettre_generee_le TIMESTAMP NULL,
+            notes TEXT,
+            cree_le TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            CONSTRAINT fk_revision_bail FOREIGN KEY (bail_id) REFERENCES baux(id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
     ]
     with get_engine().begin() as conn:
         _migrer_noms_anglophones(conn)
         for statement in statements:
             conn.execute(text(statement))
+        conn.execute(text("""INSERT IGNORE INTO indices_irl (zone_irl,annee,trimestre,valeur,date_publication,source) VALUES
+            ('Métropole',2024,1,143.46,'2024-04-12','INSEE'), ('Métropole',2024,2,145.17,'2024-07-12','INSEE'),
+            ('Métropole',2024,3,144.51,'2024-10-15','INSEE'), ('Métropole',2024,4,144.64,'2025-01-15','INSEE'),
+            ('Métropole',2025,1,145.47,'2025-04-15','INSEE'), ('Métropole',2025,2,146.68,'2025-07-11','INSEE'),
+            ('Métropole',2025,3,145.77,'2025-10-15','INSEE'), ('Métropole',2025,4,145.78,'2026-01-15','INSEE'),
+            ('Métropole',2026,1,146.60,'2026-04-15','INSEE'), ('Corse',2026,1,142.38,'2026-04-15','INSEE'),
+            ('Outre-mer',2026,1,143.78,'2026-04-15','INSEE')"""))
 
 
 def query(sql: str, params: dict | None = None) -> pd.DataFrame:
@@ -128,7 +188,7 @@ def first_day(value: date) -> date:
 
 def property_options(active_only: bool = False) -> pd.DataFrame:
     clause = "WHERE actif = TRUE" if active_only else ""
-    return query(f"SELECT id, nom AS name, type_bien AS property_type, adresse AS address, code_postal AS postal_code, ville AS city, nombre_pieces AS rooms, surface, notes, actif AS active FROM biens {clause} ORDER BY nom")
+    return query(f"SELECT id, nom AS name, type_bien AS property_type, adresse AS address, etage AS floor, dpe, code_postal AS postal_code, ville AS city, nombre_pieces AS rooms, surface, notes, actif AS active FROM biens {clause} ORDER BY nom")
 
 
 def tenant_options(active_only: bool = False) -> pd.DataFrame:
@@ -157,8 +217,9 @@ def active_leases() -> pd.DataFrame:
     return query(
         """SELECT l.id, l.date_debut AS start_date, l.date_fin AS end_date,
                   l.loyer_mensuel AS monthly_rent, l.charges_mensuelles AS monthly_charges,
-                  l.jour_paiement AS payment_day, l.depot_garantie AS deposit,
-                  p.nom AS property_name, t.prenom AS first_name, t.nom AS last_name,
+                  l.jour_paiement AS payment_day, l.depot_garantie AS deposit, l.clause_revision_loyer,
+                  l.date_revision_loyer, l.date_dernier_renouvellement, l.zone_irl, p.dpe, p.type_bien AS property_type,
+                  p.nom AS property_name, p.adresse AS address, t.prenom AS first_name, t.nom AS last_name,
                   (l.loyer_mensuel + l.charges_mensuelles) AS due_amount
            FROM baux l JOIN biens p ON p.id=l.bien_id JOIN locataires t ON t.id=l.locataire_id
            WHERE l.actif=TRUE ORDER BY p.nom, t.nom"""
@@ -172,7 +233,7 @@ def organisation() -> dict:
                           email, telephone AS phone FROM parametres_sci WHERE id=1""")
     if data.empty:
         return {"legal_name": "", "legal_form": "SCI", "siren": "", "siret": "", "capital": "", "rcs": "", "address": "", "email": "", "phone": ""}
-    return data.iloc[0].to_dict()
+    return data.iloc[0].fillna("").to_dict()
 
 
 def sauvegarder_organisation(details: dict) -> None:
@@ -185,3 +246,43 @@ def sauvegarder_organisation(details: dict) -> None:
            adresse_siege=VALUES(adresse_siege),email=VALUES(email),telephone=VALUES(telephone)""",
         details,
     )
+
+
+def indices_irl() -> pd.DataFrame:
+    return query("SELECT id, zone_irl, annee, trimestre, valeur, date_publication, source FROM indices_irl ORDER BY zone_irl, annee DESC, trimestre DESC")
+
+
+def historique_revisions_loyer() -> pd.DataFrame:
+    return query(
+        """SELECT r.*, b.loyer_mensuel AS loyer_actuel, b.date_debut AS start_date,
+                  b.clause_revision_loyer, b.date_revision_loyer, b.zone_irl,
+                  p.nom AS property_name, p.adresse AS address, p.type_bien AS property_type, p.dpe,
+                  t.prenom AS first_name, t.nom AS last_name
+           FROM revisions_loyer r JOIN baux b ON b.id=r.bail_id
+           JOIN biens p ON p.id=b.bien_id JOIN locataires t ON t.id=b.locataire_id
+           ORDER BY r.date_effet DESC, r.id DESC"""
+    )
+
+
+def enregistrer_revision_loyer(details: dict) -> None:
+    execute(
+        """INSERT INTO revisions_loyer (bail_id,date_revision,date_effet,indice_ancien,indice_nouveau,
+           periode_indice_ancien,periode_indice_nouveau,loyer_avant,loyer_apres,variation,statut,notes)
+           VALUES (:bail_id,:date_revision,:date_effet,:indice_ancien,:indice_nouveau,
+           :periode_indice_ancien,:periode_indice_nouveau,:loyer_avant,:loyer_apres,:variation,'Brouillon',:notes)""",
+        details,
+    )
+
+
+def marquer_lettre_preparee(revision_id: int) -> None:
+    execute("UPDATE revisions_loyer SET statut='Lettre préparée', lettre_generee_le=CURRENT_TIMESTAMP WHERE id=:id AND statut='Brouillon'", {"id": revision_id})
+
+
+def appliquer_revision_loyer(revision_id: int) -> None:
+    """Met à jour le loyer du bail et conserve la trace de la décision appliquée."""
+    with get_engine().begin() as conn:
+        revision = conn.execute(text("SELECT bail_id, loyer_apres FROM revisions_loyer WHERE id=:id AND statut IN ('Brouillon','Lettre préparée')"), {"id": revision_id}).mappings().first()
+        if revision is None:
+            raise ValueError("Cette révision ne peut pas être appliquée.")
+        conn.execute(text("UPDATE baux SET loyer_mensuel=:loyer WHERE id=:bail_id"), {"loyer": revision["loyer_apres"], "bail_id": revision["bail_id"]})
+        conn.execute(text("UPDATE revisions_loyer SET statut='Appliquée' WHERE id=:id"), {"id": revision_id})

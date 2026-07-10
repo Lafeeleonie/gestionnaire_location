@@ -9,10 +9,12 @@ import streamlit as st
 
 from metier.database import (
     active_leases, execute, first_day, initialise_database, leases_for_month,
-    organisation, property_options, query, sauvegarder_organisation, scalar, tenant_options,
+    appliquer_revision_loyer, enregistrer_revision_loyer, historique_revisions_loyer, indices_irl,
+    marquer_lettre_preparee, organisation, property_options, query, sauvegarder_organisation, scalar, tenant_options,
 )
-from metier.quittances import make_receipt
+from metier.quittances import make_receipt, make_revision_letter
 from metier.rapprochement import identifiant_transaction, lire_operations_positives, normalise, proposition_bail
+from metier.revision_loyer import ZONES_IRL, calculer_loyer_revise, en_date, verifier_revision
 from metier.suivi import enrichir_suivi_mensuel
 
 st.set_page_config(page_title="Gestion Location", page_icon="🏠", layout="wide")
@@ -20,6 +22,16 @@ st.set_page_config(page_title="Gestion Location", page_icon="🏠", layout="wide
 
 def euro(value) -> str:
     return f"{float(value or 0):,.2f} €".replace(",", " ").replace(".", ",")
+
+
+def texte_ou_vide(value) -> str:
+    """Évite d'afficher ou d'envoyer la valeur pandas NaN dans les formulaires."""
+    return "" if pd.isna(value) else str(value)
+
+
+def nombre_ou_zero(value) -> float:
+    """Transforme une valeur numérique absente de MariaDB en zéro pour Streamlit."""
+    return 0.0 if pd.isna(value) else float(value)
 
 
 def month_label(value: date) -> str:
@@ -43,13 +55,13 @@ except Exception as exc:
 
 st.title("🏠 Gestion Location")
 st.caption("Locations, règlements, CAF, impayés et quittances.")
-PAGES = ["Tableau de bord", "Appartements", "Locataires", "Locations", "Relevés bancaires", "Quittances", "Paramètres SCI"]
+PAGES = ["Tableau de bord", "Appartements", "Locataires", "Locations", "Révisions de loyer", "Relevés bancaires", "Quittances", "Paramètres SCI"]
 page_dans_url = st.query_params.get("page", PAGES[0])
 page_dans_url = page_dans_url if page_dans_url in PAGES else PAGES[0]
 st.sidebar.markdown("### Navigation")
 page = page_dans_url
 for item in PAGES:
-    if st.sidebar.button(item, key=f"nav_{item}", use_container_width=True,
+    if st.sidebar.button(item, key=f"nav_{item}", width="stretch",
                          type="primary" if item == page else "secondary"):
         st.query_params["page"] = item
         st.rerun()
@@ -79,7 +91,7 @@ def dashboard() -> None:
     })
     st.dataframe(
         view[["Appartement", "Type", "Locataire", "Dû", "Reçu", "Reste", "Statut"]],
-        hide_index=True, use_container_width=True,
+        hide_index=True, width="stretch",
         column_config={
             "Dû": st.column_config.NumberColumn(format="%.2f €"),
             "Reçu": st.column_config.NumberColumn(format="%.2f €"),
@@ -118,9 +130,9 @@ def properties() -> None:
         else:
             display = existing.rename(columns={
                 "name": "Nom", "property_type": "Type", "address": "Adresse",
-                "postal_code": "Code postal", "city": "Ville", "surface": "Surface m²", "active": "Actif",
+                "floor": "Étage", "dpe": "DPE", "postal_code": "Code postal", "city": "Ville", "surface": "Surface m²", "active": "Actif",
             })
-            st.dataframe(display, hide_index=True, use_container_width=True)
+            st.dataframe(display, hide_index=True, width="stretch")
             choice = st.selectbox(
                 "Voir l'historique d'un appartement", existing.id.tolist(),
                 format_func=lambda value: existing.loc[existing.id == value, "name"].iloc[0],
@@ -135,7 +147,7 @@ def properties() -> None:
                    WHERE b.bien_id=:id ORDER BY b.date_debut DESC""", {"id": int(choice)}
             )
             st.caption("Occupations")
-            st.dataframe(leases_history, hide_index=True, use_container_width=True)
+            st.dataframe(leases_history, hide_index=True, width="stretch")
             payments_history = query(
                 """SELECT p.date_paiement AS date, CONCAT(t.prenom, ' ', t.nom) AS locataire,
                           p.montant, p.origine_paiement AS origine, p.mois_concerne AS mois, p.reference
@@ -143,7 +155,7 @@ def properties() -> None:
                    WHERE b.bien_id=:id ORDER BY p.date_paiement DESC""", {"id": int(choice)}
             )
             st.caption("Règlements reçus")
-            st.dataframe(payments_history, hide_index=True, use_container_width=True)
+            st.dataframe(payments_history, hide_index=True, width="stretch")
 
     with manage_tab:
         with st.form("property_create", clear_on_submit=True):
@@ -151,10 +163,12 @@ def properties() -> None:
             c1, c2 = st.columns(2)
             prop_type = c1.selectbox("Type", ["Appartement", "Meublé", "Garage"])
             address = c2.text_input("Adresse *")
-            c3, c4, c5 = st.columns(3)
-            postal_code = c3.text_input("Code postal")
-            city = c4.text_input("Ville")
-            surface = c5.number_input("Surface (m²)", min_value=0.0, step=1.0)
+            c3, c4, c5, c6 = st.columns(4)
+            floor = c3.text_input("Étage", placeholder="Ex. RDC, 1er, 2e")
+            dpe = c4.selectbox("Classe DPE", ["Non renseigné", "A", "B", "C", "D", "E", "F", "G"])
+            postal_code = c5.text_input("Code postal")
+            city = c6.text_input("Ville")
+            surface = st.number_input("Surface (m²)", min_value=0.0, step=1.0)
             rooms = st.number_input("Nombre de pièces", min_value=0.0, step=0.5)
             notes = st.text_area("Notes")
             if st.form_submit_button("Créer le bien", type="primary"):
@@ -162,10 +176,10 @@ def properties() -> None:
                     st.warning("Le nom et l'adresse sont obligatoires.")
                 else:
                     execute(
-                        """INSERT INTO biens (nom,type_bien,adresse,code_postal,ville,nombre_pieces,surface,notes)
-                           VALUES (:name,:type,:address,:postal_code,:city,:rooms,:surface,:notes)""",
+                        """INSERT INTO biens (nom,type_bien,adresse,etage,dpe,code_postal,ville,nombre_pieces,surface,notes)
+                           VALUES (:name,:type,:address,:floor,:dpe,:postal_code,:city,:rooms,:surface,:notes)""",
                         {"name": name, "type": prop_type, "address": address, "postal_code": postal_code,
-                         "city": city, "rooms": rooms or None, "surface": surface or None, "notes": notes},
+                         "floor": floor, "dpe": None if dpe == "Non renseigné" else dpe, "city": city, "rooms": rooms or None, "surface": surface or None, "notes": notes},
                     )
                     st.success("Bien créé.")
                     st.rerun()
@@ -185,19 +199,23 @@ def properties() -> None:
                 prop_type = c1.selectbox("Type", ["Appartement", "Meublé", "Garage"],
                                          index=["Appartement", "Meublé", "Garage"].index(row["property_type"]))
                 address = c2.text_input("Adresse", value=row["address"])
-                c3, c4, c5 = st.columns(3)
-                postal_code = c3.text_input("Code postal", value=row["postal_code"] or "")
-                city = c4.text_input("Ville", value=row["city"] or "")
-                surface = c5.number_input("Surface (m²)", min_value=0.0, value=float(row["surface"] or 0))
-                rooms = st.number_input("Nombre de pièces", min_value=0.0, value=float(row["rooms"] or 0), step=0.5)
-                notes = st.text_area("Notes", value=row["notes"] or "")
+                c3, c4, c5, c6 = st.columns(4)
+                floor = c3.text_input("Étage", value=texte_ou_vide(row["floor"]))
+                dpe_options = ["Non renseigné", "A", "B", "C", "D", "E", "F", "G"]
+                dpe_value = texte_ou_vide(row["dpe"])
+                dpe = c4.selectbox("Classe DPE", dpe_options, index=dpe_options.index(dpe_value) if dpe_value in dpe_options else 0)
+                postal_code = c5.text_input("Code postal", value=texte_ou_vide(row["postal_code"]))
+                city = c6.text_input("Ville", value=texte_ou_vide(row["city"]))
+                surface = st.number_input("Surface (m²)", min_value=0.0, value=nombre_ou_zero(row["surface"]))
+                rooms = st.number_input("Nombre de pièces", min_value=0.0, value=nombre_ou_zero(row["rooms"]), step=0.5)
+                notes = st.text_area("Notes", value=texte_ou_vide(row["notes"]))
                 active = st.checkbox("Bien actif", value=bool(row["active"]))
                 if st.form_submit_button("Enregistrer les modifications"):
                     execute(
-                        """UPDATE biens SET nom=:name,type_bien=:type,adresse=:address,
+                        """UPDATE biens SET nom=:name,type_bien=:type,adresse=:address,etage=:floor,dpe=:dpe,
                            code_postal=:postal_code,ville=:city,nombre_pieces=:rooms,surface=:surface,notes=:notes,actif=:active
                            WHERE id=:id""",
-                        {"id": int(target), "name": name, "type": prop_type, "address": address,
+                        {"id": int(target), "name": name, "type": prop_type, "address": address, "floor": floor, "dpe": None if dpe == "Non renseigné" else dpe,
                          "postal_code": postal_code, "city": city, "rooms": rooms or None,
                          "surface": surface or None, "notes": notes, "active": active},
                     )
@@ -217,7 +235,7 @@ def tenants() -> None:
             display = existing.rename(columns={
                 "first_name": "Prénom", "last_name": "Nom", "current_address": "Adresse", "active": "Actif",
             })
-            st.dataframe(display, hide_index=True, use_container_width=True)
+            st.dataframe(display, hide_index=True, width="stretch")
 
     with manage_tab:
         with st.form("tenant_create", clear_on_submit=True):
@@ -258,10 +276,10 @@ def tenants() -> None:
                 first_name = c1.text_input("Prénom", value=row["first_name"])
                 last_name = c2.text_input("Nom", value=row["last_name"])
                 c3, c4 = st.columns(2)
-                email = c3.text_input("E-mail", value=row["email"] or "")
-                phone = c4.text_input("Téléphone", value=row["phone"] or "")
-                address = st.text_input("Adresse actuelle", value=row["current_address"] or "")
-                notes = st.text_area("Notes", value=row["notes"] or "")
+                email = c3.text_input("E-mail", value=texte_ou_vide(row["email"]))
+                phone = c4.text_input("Téléphone", value=texte_ou_vide(row["phone"]))
+                address = st.text_input("Adresse actuelle", value=texte_ou_vide(row["current_address"]))
+                notes = st.text_area("Notes", value=texte_ou_vide(row["notes"]))
                 active = st.checkbox("Locataire actif", value=bool(row["active"]))
                 if st.form_submit_button("Enregistrer les modifications"):
                     execute(
@@ -289,7 +307,7 @@ def leases() -> None:
             "start_date": "Début", "monthly_rent": "Loyer", "monthly_charges": "Charges", "due_amount": "Total dû",
         })
         st.dataframe(display[["Bien", "Prénom", "Nom", "Début", "Loyer", "Charges", "Total dû", "payment_day"]],
-                     hide_index=True, use_container_width=True)
+                     hide_index=True, width="stretch")
 
     st.subheader("Créer une location")
     if properties_df.empty or tenants_df.empty:
@@ -311,6 +329,12 @@ def leases() -> None:
         payment_day = c7.number_input("Jour habituel de paiement", min_value=1, max_value=28, value=5)
         deposit = st.number_input("Dépôt de garantie (€)", min_value=0.0, step=10.0)
         caf_reference = st.text_input("Référence CAF (facultative)")
+        st.caption("Révision annuelle : renseignez ces éléments exactement comme ils figurent dans le bail.")
+        clause_revision = st.checkbox("Le bail contient une clause de révision annuelle du loyer")
+        c8, c9 = st.columns(2)
+        revision_date = c8.date_input("Date annuelle de révision", value=date.today())
+        zone_irl = c9.selectbox("Zone IRL", ["Métropole", "Corse", "Outre-mer"])
+        renewal_date = st.date_input("Date du dernier renouvellement / de la dernière reconduction", value=start_date)
         notes = st.text_area("Notes du bail")
         if st.form_submit_button("Créer le bail", type="primary"):
             overlap = scalar("SELECT COUNT(*) FROM baux WHERE bien_id=:property_id AND actif=TRUE",
@@ -322,12 +346,14 @@ def leases() -> None:
             else:
                 execute(
                     """INSERT INTO baux (bien_id,locataire_id,date_debut,date_fin,loyer_mensuel,charges_mensuelles,
-                       jour_paiement,depot_garantie,reference_caf,notes)
+                       jour_paiement,depot_garantie,reference_caf,clause_revision_loyer,date_revision_loyer,date_dernier_renouvellement,zone_irl,notes)
                        VALUES (:property_id,:tenant_id,:start_date,:end_date,:monthly_rent,:monthly_charges,
-                       :payment_day,:deposit,:caf_reference,:notes)""",
+                       :payment_day,:deposit,:caf_reference,:clause_revision,:revision_date,:renewal_date,:zone_irl,:notes)""",
                     {"property_id": property_id, "tenant_id": tenant_id, "start_date": start_date,
                      "end_date": end_date, "monthly_rent": monthly_rent, "monthly_charges": monthly_charges,
-                     "payment_day": payment_day, "deposit": deposit, "caf_reference": caf_reference, "notes": notes},
+                     "payment_day": payment_day, "deposit": deposit, "caf_reference": caf_reference,
+                     "clause_revision": clause_revision, "revision_date": revision_date if clause_revision else None,
+                     "renewal_date": renewal_date, "zone_irl": zone_irl, "notes": notes},
                 )
                 st.success("Bail créé.")
                 st.rerun()
@@ -347,6 +373,111 @@ def leases() -> None:
                 execute("UPDATE baux SET actif=FALSE,date_fin=:end_date WHERE id=:id",
                         {"end_date": closing_date, "id": int(target)})
                 st.success("Bail clôturé.")
+                st.rerun()
+
+
+def rent_revisions() -> None:
+    st.header("Révisions de loyer")
+    st.info("Pour un logement d'habitation, la révision annuelle suppose une clause au bail, utilise l'IRL prévu au bail et ne peut pas être réclamée après un an. Elle porte sur le loyer hors charges, sans rétroactivité.")
+    leases_df = active_leases()
+    if leases_df.empty:
+        st.info("Aucun bail actif à réviser.")
+        return
+
+    prepare_tab, history_tab, index_tab = st.tabs(["Préparer une révision", "Historique", "Indices IRL"])
+    with prepare_tab:
+        labels = {int(row.id): f"{row.property_name} — {row.first_name} {row.last_name}" for _, row in leases_df.iterrows()}
+        bail_id = st.selectbox("Bail concerné", list(labels), format_func=labels.get, key="revision_bail")
+        bail = leases_df[leases_df.id == bail_id].iloc[0]
+        default_revision_date = en_date(bail["date_revision_loyer"]) if not pd.isna(bail["date_revision_loyer"]) else en_date(bail["start_date"])
+
+        with st.expander("Paramètres de révision de ce bail", expanded=not bool(bail["clause_revision_loyer"])):
+            st.caption("Ces éléments doivent correspondre au bail signé.")
+            with st.form("revision_bail_settings"):
+                clause = st.checkbox("Clause de révision annuelle présente", value=bool(bail["clause_revision_loyer"]))
+                c1, c2, c3 = st.columns(3)
+                date_bail = c1.date_input("Date annuelle prévue au bail", value=default_revision_date)
+                zone_bail = c2.selectbox("Zone IRL", ZONES_IRL, index=ZONES_IRL.index(bail["zone_irl"]) if bail["zone_irl"] in ZONES_IRL else 0)
+                renewal_default = en_date(bail["date_dernier_renouvellement"]) if not pd.isna(bail["date_dernier_renouvellement"]) else en_date(bail["start_date"])
+                renewal_date = c3.date_input("Dernier renouvellement", value=renewal_default)
+                if st.form_submit_button("Enregistrer les paramètres du bail"):
+                    execute("UPDATE baux SET clause_revision_loyer=:clause,date_revision_loyer=:date_revision,date_dernier_renouvellement=:renewal_date,zone_irl=:zone WHERE id=:id", {"id": int(bail_id), "clause": clause, "date_revision": date_bail if clause else None, "renewal_date": renewal_date, "zone": zone_bail})
+                    st.success("Paramètres de révision enregistrés.")
+                    st.rerun()
+
+        st.caption(f"Loyer hors charges actuel : {euro(bail.monthly_rent)} — DPE : {texte_ou_vide(bail.dpe) or 'non renseigné'}")
+        indices = indices_irl()
+        indices_zone = indices[indices.zone_irl == bail.zone_irl].copy()
+        if len(indices_zone) < 2:
+            st.warning("Ajoutez au moins deux valeurs IRL pour cette zone dans l'onglet « Indices IRL ».")
+            return
+        index_labels = {int(row.id): f"T{row.trimestre} {row.annee} — {float(row.valeur):.2f}".replace(".", ",") for _, row in indices_zone.iterrows()}
+        ids = list(index_labels)
+        with st.form("prepare_revision"):
+            c1, c2 = st.columns(2)
+            old_id = c1.selectbox("IRL de référence du bail", ids, format_func=index_labels.get, index=min(1, len(ids) - 1))
+            new_id = c2.selectbox("Nouvel IRL publié", ids, format_func=index_labels.get, index=0)
+            c3, c4 = st.columns(2)
+            revision_date = c3.date_input("Date de révision concernée", value=default_revision_date)
+            effective_date = c4.date_input("Date d'effet / de demande", value=date.today())
+            notes = st.text_area("Notes internes")
+            if st.form_submit_button("Créer le projet de révision", type="primary"):
+                old_index = indices_zone[indices_zone.id == old_id].iloc[0]
+                new_index = indices_zone[indices_zone.id == new_id].iloc[0]
+                blocages, avertissements = verifier_revision(bail, revision_date, effective_date)
+                if old_id == new_id:
+                    blocages.append("L'indice de référence et le nouvel indice doivent être différents.")
+                for message in avertissements:
+                    st.warning(message)
+                if blocages:
+                    for message in blocages:
+                        st.error(message)
+                else:
+                    new_rent, variation = calculer_loyer_revise(bail.monthly_rent, old_index.valeur, new_index.valeur)
+                    enregistrer_revision_loyer({"bail_id": int(bail_id), "date_revision": revision_date, "date_effet": effective_date, "indice_ancien": float(old_index.valeur), "indice_nouveau": float(new_index.valeur), "periode_indice_ancien": f"T{old_index.trimestre} {old_index.annee}", "periode_indice_nouveau": f"T{new_index.trimestre} {new_index.annee}", "loyer_avant": float(bail.monthly_rent), "loyer_apres": new_rent, "variation": variation, "notes": notes})
+                    st.success(f"Projet créé : {euro(bail.monthly_rent)} → {euro(new_rent)} ({euro(variation)} / mois).")
+                    st.rerun()
+
+    with history_tab:
+        revisions = historique_revisions_loyer()
+        if revisions.empty:
+            st.info("Aucune révision enregistrée.")
+        else:
+            display = revisions.rename(columns={"property_name": "Bien", "first_name": "Prénom", "last_name": "Nom", "date_revision": "Date de révision", "date_effet": "Date d'effet", "loyer_avant": "Loyer avant", "loyer_apres": "Loyer après", "variation": "Variation", "statut": "Statut"})
+            st.dataframe(display[["Bien", "Prénom", "Nom", "Date de révision", "Date d'effet", "Loyer avant", "Loyer après", "Variation", "Statut"]], hide_index=True, width="stretch", column_config={"Loyer avant": st.column_config.NumberColumn(format="%.2f €"), "Loyer après": st.column_config.NumberColumn(format="%.2f €"), "Variation": st.column_config.NumberColumn(format="%.2f €")})
+            revision_id = st.selectbox("Gérer une révision", revisions.id.tolist(), format_func=lambda value: f"{revisions.loc[revisions.id == value, 'property_name'].iloc[0]} — {revisions.loc[revisions.id == value, 'date_effet'].iloc[0].strftime('%d/%m/%Y')}", key="revision_history")
+            revision = revisions[revisions.id == revision_id].iloc[0]
+            details_sci = organisation()
+            if not details_sci["legal_name"] or not details_sci["address"]:
+                st.warning("Renseignez d'abord les coordonnées de la SCI dans « Paramètres SCI » pour éditer la lettre.")
+            else:
+                pdf = make_revision_letter(revision, revision, details_sci)
+                st.download_button("Télécharger la lettre de révision PDF", data=pdf, file_name=f"revision_loyer_{revision_id}.pdf", mime="application/pdf", type="primary")
+            c1, c2 = st.columns(2)
+            if revision.statut == "Brouillon" and c1.button("Marquer la lettre comme préparée"):
+                marquer_lettre_preparee(int(revision_id))
+                st.rerun()
+            if revision.statut in ("Brouillon", "Lettre préparée") and c2.button("Appliquer cette révision au bail"):
+                appliquer_revision_loyer(int(revision_id))
+                st.success("Le loyer hors charges du bail a été mis à jour ; l'historique est conservé.")
+                st.rerun()
+
+    with index_tab:
+        st.caption("Les valeurs initiales proviennent de l'INSEE. Ajoutez chaque nouvelle publication pour préparer les prochaines révisions.")
+        values = indices_irl()
+        st.dataframe(values, hide_index=True, width="stretch", column_config={"valeur": st.column_config.NumberColumn("Valeur IRL", format="%.2f")})
+        with st.form("new_irl"):
+            c1, c2, c3, c4 = st.columns(4)
+            zone = c1.selectbox("Zone", ZONES_IRL)
+            year = c2.number_input("Année", min_value=1990, max_value=2100, value=date.today().year)
+            quarter = c3.selectbox("Trimestre", [1, 2, 3, 4])
+            value = c4.number_input("Valeur IRL", min_value=0.01, step=0.01, format="%.2f")
+            publication = st.date_input("Date de publication INSEE", value=date.today())
+            if st.form_submit_button("Ajouter / mettre à jour l'indice"):
+                execute("""INSERT INTO indices_irl (zone_irl,annee,trimestre,valeur,date_publication,source)
+                           VALUES (:zone,:year,:quarter,:value,:publication,'INSEE')
+                           ON DUPLICATE KEY UPDATE valeur=VALUES(valeur),date_publication=VALUES(date_publication),source='INSEE'""", {"zone": zone, "year": int(year), "quarter": int(quarter), "value": value, "publication": publication})
+                st.success("Indice IRL enregistré.")
                 st.rerun()
 
 
@@ -372,7 +503,7 @@ def import_bank() -> None:
         st.warning("Le fichier ne contient aucune ligne.")
         return
     st.caption("Aperçu du fichier importé")
-    st.dataframe(raw.head(10), hide_index=True, use_container_width=True)
+    st.dataframe(raw.head(10), hide_index=True, width="stretch")
 
     columns = list(raw.columns)
     normal_columns = {col: normalise(col) for col in columns}
@@ -494,6 +625,7 @@ def settings_sci() -> None:
     "Appartements": properties,
     "Locataires": tenants,
     "Locations": leases,
+    "Révisions de loyer": rent_revisions,
     "Relevés bancaires": import_bank,
     "Quittances": receipts,
     "Paramètres SCI": settings_sci,

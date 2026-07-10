@@ -76,3 +76,54 @@ def make_receipt(lease, month: date, paid: float, organisation: dict) -> bytes:
         pdf.drawRightString(width - 2 * cm, 1.8 * cm, " — ".join(mentions))
     pdf.save()
     return buffer.getvalue()
+
+
+def make_revision_letter(bail, revision, organisation: dict) -> bytes:
+    """Prépare un courrier de notification d'une révision annuelle de loyer."""
+    buffer = BytesIO()
+    pdf = canvas.Canvas(buffer, pagesize=A4)
+    width, height = A4
+    pdf.setTitle("Notification de révision de loyer")
+    pdf.setFont("Helvetica", 10)
+    bailleur = organisation.get("legal_name") or "SCI"
+    pdf.drawString(2 * cm, height - 2 * cm, f"{organisation.get('legal_form') or 'SCI'} {bailleur}")
+    for index, line in enumerate((organisation.get("address") or "").splitlines()[:3]):
+        pdf.drawString(2 * cm, height - (2.5 + index * 0.45) * cm, line)
+    pdf.drawString(width - 8 * cm, height - 4.2 * cm, f"À l'attention de {bail['first_name']} {bail['last_name']}")
+    pdf.drawString(width - 8 * cm, height - 4.7 * cm, str(bail["address"]))
+    pdf.drawString(2 * cm, height - 6.2 * cm, f"Objet : révision annuelle du loyer — effet au {revision['date_effet'].strftime('%d/%m/%Y')}")
+    y = height - 7.6 * cm
+    lines = [
+        "Madame, Monsieur,",
+        "Conformément à la clause de révision annuelle figurant dans votre bail, nous vous informons de la révision du loyer du logement ci-dessous :",
+        f"{bail['property_name']} — {bail['address']}",
+        f"Loyer hors charges actuel : {_euro(revision['loyer_avant'])}",
+        f"Indice IRL de référence ({revision.get('periode_indice_ancien') or 'période à compléter'}) : {float(revision['indice_ancien']):.2f}".replace(".", ","),
+        f"Nouvel indice IRL ({revision.get('periode_indice_nouveau') or 'période à compléter'}) : {float(revision['indice_nouveau']):.2f}".replace(".", ","),
+        f"Calcul : {_euro(revision['loyer_avant'])} × {float(revision['indice_nouveau']):.2f} / {float(revision['indice_ancien']):.2f}".replace(".", ","),
+        f"Nouveau loyer hors charges à compter du {revision['date_effet'].strftime('%d/%m/%Y')} : {_euro(revision['loyer_apres'])}",
+        "Les modalités de paiement et les charges restent inchangées.",
+        "Veuillez agréer, Madame, Monsieur, l'expression de nos salutations distinguées.",
+    ]
+    for line in lines:
+        for fragment in _wrap(line, 95):
+            pdf.drawString(2 * cm, y, fragment)
+            y -= 0.55 * cm
+        y -= 0.18 * cm
+    pdf.drawString(2 * cm, 2 * cm, f"Fait le {date.today().strftime('%d/%m/%Y')}")
+    pdf.save()
+    return buffer.getvalue()
+
+
+def _wrap(text: str, length: int) -> list[str]:
+    words, lines, line = text.split(), [], ""
+    for word in words:
+        candidate = f"{line} {word}".strip()
+        if len(candidate) > length and line:
+            lines.append(line)
+            line = word
+        else:
+            line = candidate
+    if line:
+        lines.append(line)
+    return lines

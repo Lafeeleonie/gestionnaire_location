@@ -5,12 +5,13 @@ Application Streamlit en français pour piloter un parc locatif : appartements n
 ## Fonctions
 
 - Tableau de bord mensuel : montants dus, encaissés et restants, avec statut par appartement.
-- Gestion complète des biens, locataires et baux, avec historique conservé.
+- Gestion complète des biens (dont l'étage), locataires et baux, avec historique conservé.
 - Enregistrement manuel des règlements locataires, CAF ou autres.
 - Import de relevés bancaires CSV, proposition de rapprochement, validation manuelle et détection de doublons.
 - Quittances PDF proposées seulement pour les mois réglés intégralement.
 - Fiche SCI : dénomination, siège social, SIREN/SIRET, capital, RCS et coordonnées, reportés sur les quittances.
 - Navigation par menu vertical ; la page courante est conservée dans l'URL après un rechargement.
+- Révisions de loyer : indices IRL par zone, contrôle des éléments du bail et du DPE, calcul hors charges, lettre PDF et historique des révisions appliquées.
 
 ## Installation (une seule fois)
 
@@ -40,8 +41,15 @@ Exportez le relevé de votre banque en CSV, ouvrez **Relevés bancaires**, séle
 
 Les lignes déjà importées avec les mêmes date, montant et libellé sont ignorées. Affectez au mois concerné les versements reçus, notamment la CAF.
 
+## Révision annuelle du loyer
+
+Dans **Révisions de loyer**, renseignez la clause du bail, la date annuelle de révision, la date du dernier renouvellement, le DPE et la zone IRL. Le calcul porte sur le loyer hors charges et conserve les deux indices, les périodes IRL, le projet de lettre et l'historique. La mise à jour effective du bail ne se fait qu'en cliquant sur **Appliquer cette révision au bail**.
+
+Le module aide à préparer la démarche, mais ne remplace pas une vérification du bail et des règles particulières (convention Anah, loi de 1948, etc.). Les références officielles sont Service-Public pour les conditions de révision et l'Insee pour les valeurs d'IRL.
+
 ## Structure
 
 - `app.py` : interface Streamlit uniquement.
 - `metier/` : accès MariaDB, suivi mensuel, règles de rapprochement bancaire et quittances.
+- `metier/revision_loyer.py` : calcul et contrôles métier des révisions IRL.
 - `run_location.bat` : lance l'application depuis le bon dossier.
