@@ -1,0 +1,7 @@
+streamlit>=1.45,<2
+SQLAlchemy>=2.0,<3
+PyMySQL>=1.1,<2
+pandas>=2.2,<3
+python-dotenv>=1.0,<2
+reportlab>=4.2,<5
+

@@ -1,0 +1,15 @@
+# Détection automatique des fichiers texte
+* text=auto
+
+# Code et fichiers de configuration en LF
+*.py text eol=lf
+*.txt text eol=lf
+*.md text eol=lf
+*.toml text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+
+# Scripts Windows en CRLF
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
