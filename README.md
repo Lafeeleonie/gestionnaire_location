@@ -12,6 +12,7 @@ Application Streamlit en français pour piloter un parc locatif : appartements n
 - Fiche SCI : dénomination, siège social, SIREN/SIRET, capital, RCS et coordonnées, reportés sur les quittances.
 - Navigation par menu vertical ; la page courante est conservée dans l'URL après un rechargement.
 - Révisions de loyer : indices IRL par zone, contrôle des éléments du bail et du DPE, calcul hors charges, lettre PDF et historique des révisions appliquées.
+- Génération d'un projet de bail LaTeX : données de la SCI, du bien, du locataire, conditions financières et clause IRL obligatoire.
 
 ## Installation (une seule fois)
 

@@ -57,6 +57,8 @@ def _migrer_noms_anglophones(conn) -> None:
         ("baux", "date_revision_loyer", "DATE NULL AFTER clause_revision_loyer"),
         ("baux", "date_dernier_renouvellement", "DATE NULL AFTER date_revision_loyer"),
         ("baux", "zone_irl", "VARCHAR(20) NOT NULL DEFAULT 'Métropole' AFTER date_revision_loyer"),
+        ("baux", "indice_irl_reference", "DECIMAL(8,2) NULL AFTER zone_irl"),
+        ("baux", "periode_irl_reference", "VARCHAR(20) NULL AFTER indice_irl_reference"),
         ("revisions_loyer", "periode_indice_ancien", "VARCHAR(20) NULL AFTER indice_ancien"),
         ("revisions_loyer", "periode_indice_nouveau", "VARCHAR(20) NULL AFTER indice_nouveau"),
     ]
@@ -102,6 +104,8 @@ def initialise_database() -> None:
             date_revision_loyer DATE NULL,
             date_dernier_renouvellement DATE NULL,
             zone_irl VARCHAR(20) NOT NULL DEFAULT 'Métropole',
+            indice_irl_reference DECIMAL(8,2) NULL,
+            periode_irl_reference VARCHAR(20) NULL,
             actif BOOLEAN NOT NULL DEFAULT TRUE,
             cree_le TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             CONSTRAINT fk_bail_bien FOREIGN KEY (bien_id) REFERENCES biens(id),
@@ -218,8 +222,10 @@ def active_leases() -> pd.DataFrame:
         """SELECT l.id, l.date_debut AS start_date, l.date_fin AS end_date,
                   l.loyer_mensuel AS monthly_rent, l.charges_mensuelles AS monthly_charges,
                   l.jour_paiement AS payment_day, l.depot_garantie AS deposit, l.clause_revision_loyer,
-                  l.date_revision_loyer, l.date_dernier_renouvellement, l.zone_irl, p.dpe, p.type_bien AS property_type,
-                  p.nom AS property_name, p.adresse AS address, t.prenom AS first_name, t.nom AS last_name,
+                  l.date_revision_loyer, l.date_dernier_renouvellement, l.zone_irl, l.indice_irl_reference,
+                  l.periode_irl_reference, p.dpe, p.type_bien AS property_type,
+                  p.nom AS property_name, p.adresse AS address, p.etage AS floor, p.code_postal AS postal_code,
+                  p.ville AS city, p.surface, p.nombre_pieces AS rooms, t.prenom AS first_name, t.nom AS last_name,
                   (l.loyer_mensuel + l.charges_mensuelles) AS due_amount
            FROM baux l JOIN biens p ON p.id=l.bien_id JOIN locataires t ON t.id=l.locataire_id
            WHERE l.actif=TRUE ORDER BY p.nom, t.nom"""
@@ -250,6 +256,11 @@ def sauvegarder_organisation(details: dict) -> None:
 
 def indices_irl() -> pd.DataFrame:
     return query("SELECT id, zone_irl, annee, trimestre, valeur, date_publication, source FROM indices_irl ORDER BY zone_irl, annee DESC, trimestre DESC")
+
+
+def dernier_indice_irl(zone_irl: str) -> dict | None:
+    data = query("SELECT annee, trimestre, valeur, date_publication FROM indices_irl WHERE zone_irl=:zone ORDER BY annee DESC, trimestre DESC LIMIT 1", {"zone": zone_irl})
+    return None if data.empty else data.iloc[0].to_dict()
 
 
 def historique_revisions_loyer() -> pd.DataFrame:

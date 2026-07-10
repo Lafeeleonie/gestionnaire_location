@@ -10,8 +10,9 @@ import streamlit as st
 from metier.database import (
     active_leases, execute, first_day, initialise_database, leases_for_month,
     appliquer_revision_loyer, enregistrer_revision_loyer, historique_revisions_loyer, indices_irl,
-    marquer_lettre_preparee, organisation, property_options, query, sauvegarder_organisation, scalar, tenant_options,
+    dernier_indice_irl, marquer_lettre_preparee, organisation, property_options, query, sauvegarder_organisation, scalar, tenant_options,
 )
+from metier.bail import make_lease_tex
 from metier.quittances import make_receipt, make_revision_letter
 from metier.rapprochement import identifiant_transaction, lire_operations_positives, normalise, proposition_bail
 from metier.revision_loyer import ZONES_IRL, calculer_loyer_revise, en_date, verifier_revision
@@ -314,7 +315,7 @@ def leases() -> None:
         st.info("Créez au minimum un bien et un locataire avant d'établir un bail.")
         return
 
-    property_labels = {int(row.id): f"{row.name} ({row.property_type})" for _, row in properties_df.iterrows()}
+    property_labels = {int(row.id): f"{row['name']} — {row['address']} ({row['property_type']})" for _, row in properties_df.iterrows()}
     tenant_labels = {int(row.id): f"{row.first_name} {row.last_name}" for _, row in tenants_df.iterrows()}
     with st.form("lease_create", clear_on_submit=True):
         c1, c2 = st.columns(2)
@@ -329,8 +330,7 @@ def leases() -> None:
         payment_day = c7.number_input("Jour habituel de paiement", min_value=1, max_value=28, value=5)
         deposit = st.number_input("Dépôt de garantie (€)", min_value=0.0, step=10.0)
         caf_reference = st.text_input("Référence CAF (facultative)")
-        st.caption("Révision annuelle : renseignez ces éléments exactement comme ils figurent dans le bail.")
-        clause_revision = st.checkbox("Le bail contient une clause de révision annuelle du loyer")
+        st.caption("Une clause de révision annuelle selon l'IRL INSEE sera systématiquement intégrée au bail.")
         c8, c9 = st.columns(2)
         revision_date = c8.date_input("Date annuelle de révision", value=date.today())
         zone_irl = c9.selectbox("Zone IRL", ["Métropole", "Corse", "Outre-mer"])
@@ -344,16 +344,18 @@ def leases() -> None:
             elif overlap:
                 st.warning("Ce bien a déjà une location active. Clôturez-la avant d'en créer une autre.")
             else:
+                irl = dernier_indice_irl(zone_irl)
                 execute(
                     """INSERT INTO baux (bien_id,locataire_id,date_debut,date_fin,loyer_mensuel,charges_mensuelles,
-                       jour_paiement,depot_garantie,reference_caf,clause_revision_loyer,date_revision_loyer,date_dernier_renouvellement,zone_irl,notes)
+                       jour_paiement,depot_garantie,reference_caf,clause_revision_loyer,date_revision_loyer,date_dernier_renouvellement,zone_irl,indice_irl_reference,periode_irl_reference,notes)
                        VALUES (:property_id,:tenant_id,:start_date,:end_date,:monthly_rent,:monthly_charges,
-                       :payment_day,:deposit,:caf_reference,:clause_revision,:revision_date,:renewal_date,:zone_irl,:notes)""",
+                       :payment_day,:deposit,:caf_reference,TRUE,:revision_date,:renewal_date,:zone_irl,:irl_value,:irl_period,:notes)""",
                     {"property_id": property_id, "tenant_id": tenant_id, "start_date": start_date,
                      "end_date": end_date, "monthly_rent": monthly_rent, "monthly_charges": monthly_charges,
                      "payment_day": payment_day, "deposit": deposit, "caf_reference": caf_reference,
-                     "clause_revision": clause_revision, "revision_date": revision_date if clause_revision else None,
-                     "renewal_date": renewal_date, "zone_irl": zone_irl, "notes": notes},
+                     "revision_date": revision_date, "renewal_date": renewal_date, "zone_irl": zone_irl,
+                     "irl_value": float(irl["valeur"]) if irl else None,
+                     "irl_period": f"T{irl['trimestre']} {irl['annee']}" if irl else None, "notes": notes},
                 )
                 st.success("Bail créé.")
                 st.rerun()
@@ -375,6 +377,37 @@ def leases() -> None:
                 st.success("Bail clôturé.")
                 st.rerun()
 
+        st.divider()
+        st.subheader("Éditer le document du bail")
+        document_bail = st.selectbox(
+            "Bail à éditer", current.id.tolist(),
+            format_func=lambda value: (
+                f"{current.loc[current.id == value, 'property_name'].iloc[0]} — "
+                f"{current.loc[current.id == value, 'address'].iloc[0]} — "
+                f"{current.loc[current.id == value, 'first_name'].iloc[0]} {current.loc[current.id == value, 'last_name'].iloc[0]}"
+            ), key="lease_document",
+        )
+        bail_document = current[current.id == document_bail].iloc[0]
+        irl_actuel = dernier_indice_irl(bail_document.zone_irl)
+        st.caption(
+            f"Référence IRL enregistrée : {bail_document.periode_irl_reference or 'non renseignée'} "
+            f"({euro(bail_document.indice_irl_reference) if not pd.isna(bail_document.indice_irl_reference) else 'non renseignée'})."
+        )
+        if irl_actuel is not None and st.button("Mettre à jour avec le dernier IRL enregistré"):
+            execute("UPDATE baux SET indice_irl_reference=:value,periode_irl_reference=:period WHERE id=:id", {
+                "id": int(document_bail), "value": float(irl_actuel["valeur"]),
+                "period": f"T{irl_actuel['trimestre']} {irl_actuel['annee']}",
+            })
+            st.success("Référence IRL mise à jour.")
+            st.rerun()
+        details_sci = organisation()
+        if not details_sci["legal_name"] or not details_sci["address"]:
+            st.warning("Renseignez les coordonnées de la SCI avant d'éditer un bail.")
+        else:
+            tex = make_lease_tex(bail_document, details_sci)
+            filename = re.sub(r"[^a-zA-Z0-9_-]", "_", str(bail_document.property_name))
+            st.download_button("Télécharger le bail LaTeX (.tex)", data=tex, file_name=f"bail_{filename}.tex", mime="application/x-tex")
+
 
 def rent_revisions() -> None:
     st.header("Révisions de loyer")
@@ -392,16 +425,15 @@ def rent_revisions() -> None:
         default_revision_date = en_date(bail["date_revision_loyer"]) if not pd.isna(bail["date_revision_loyer"]) else en_date(bail["start_date"])
 
         with st.expander("Paramètres de révision de ce bail", expanded=not bool(bail["clause_revision_loyer"])):
-            st.caption("Ces éléments doivent correspondre au bail signé.")
+            st.caption("La clause IRL est obligatoire dans les baux générés. Vérifiez la date et la zone inscrites au contrat.")
             with st.form("revision_bail_settings"):
-                clause = st.checkbox("Clause de révision annuelle présente", value=bool(bail["clause_revision_loyer"]))
                 c1, c2, c3 = st.columns(3)
                 date_bail = c1.date_input("Date annuelle prévue au bail", value=default_revision_date)
                 zone_bail = c2.selectbox("Zone IRL", ZONES_IRL, index=ZONES_IRL.index(bail["zone_irl"]) if bail["zone_irl"] in ZONES_IRL else 0)
                 renewal_default = en_date(bail["date_dernier_renouvellement"]) if not pd.isna(bail["date_dernier_renouvellement"]) else en_date(bail["start_date"])
                 renewal_date = c3.date_input("Dernier renouvellement", value=renewal_default)
                 if st.form_submit_button("Enregistrer les paramètres du bail"):
-                    execute("UPDATE baux SET clause_revision_loyer=:clause,date_revision_loyer=:date_revision,date_dernier_renouvellement=:renewal_date,zone_irl=:zone WHERE id=:id", {"id": int(bail_id), "clause": clause, "date_revision": date_bail if clause else None, "renewal_date": renewal_date, "zone": zone_bail})
+                    execute("UPDATE baux SET clause_revision_loyer=TRUE,date_revision_loyer=:date_revision,date_dernier_renouvellement=:renewal_date,zone_irl=:zone WHERE id=:id", {"id": int(bail_id), "date_revision": date_bail, "renewal_date": renewal_date, "zone": zone_bail})
                     st.success("Paramètres de révision enregistrés.")
                     st.rerun()
 
