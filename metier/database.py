@@ -53,6 +53,7 @@ def _migrer_noms_anglophones(conn) -> None:
 
     ajouts = [
         ("biens", "dpe", "CHAR(1) NULL AFTER etage"),
+        ("biens", "loyer_base", "DECIMAL(10,2) NULL AFTER dpe"),
         ("baux", "clause_revision_loyer", "BOOLEAN NOT NULL DEFAULT FALSE AFTER reference_caf"),
         ("baux", "date_revision_loyer", "DATE NULL AFTER clause_revision_loyer"),
         ("baux", "date_dernier_renouvellement", "DATE NULL AFTER date_revision_loyer"),
@@ -78,6 +79,7 @@ def initialise_database() -> None:
             adresse VARCHAR(255) NOT NULL,
             etage VARCHAR(50),
             dpe CHAR(1),
+            loyer_base DECIMAL(10,2),
             code_postal VARCHAR(12), ville VARCHAR(100),
             nombre_pieces DECIMAL(4,1), surface DECIMAL(8,2),
             notes TEXT, actif BOOLEAN NOT NULL DEFAULT TRUE,
@@ -192,7 +194,7 @@ def first_day(value: date) -> date:
 
 def property_options(active_only: bool = False) -> pd.DataFrame:
     clause = "WHERE actif = TRUE" if active_only else ""
-    return query(f"SELECT id, nom AS name, type_bien AS property_type, adresse AS address, etage AS floor, dpe, code_postal AS postal_code, ville AS city, nombre_pieces AS rooms, surface, notes, actif AS active FROM biens {clause} ORDER BY nom")
+    return query(f"SELECT id, nom AS name, type_bien AS property_type, adresse AS address, etage AS floor, dpe, loyer_base AS base_rent, code_postal AS postal_code, ville AS city, nombre_pieces AS rooms, surface, notes, actif AS active FROM biens {clause} ORDER BY nom")
 
 
 def tenant_options(active_only: bool = False) -> pd.DataFrame:

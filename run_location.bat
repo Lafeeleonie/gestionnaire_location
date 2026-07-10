@@ -15,6 +15,10 @@ if not exist ".env" (
   echo Verifiez ensuite les parametres MariaDB dans le fichier .env.
 )
 
-".venv\Scripts\python.exe" -m streamlit run app.py
-endlocal
+set "APP_PORT=8501"
+for /f "usebackq tokens=1,* delims==" %%A in (".env") do (
+  if /I "%%A"=="APP_PORT" set "APP_PORT=%%B"
+)
 
+".venv\Scripts\python.exe" -m streamlit run app.py --server.port "%APP_PORT%"
+endlocal

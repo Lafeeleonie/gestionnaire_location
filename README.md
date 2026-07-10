@@ -5,7 +5,7 @@ Application Streamlit en français pour piloter un parc locatif : appartements n
 ## Fonctions
 
 - Tableau de bord mensuel : montants dus, encaissés et restants, avec statut par appartement.
-- Gestion complète des biens (dont l'étage), locataires et baux, avec historique conservé.
+- Gestion complète des biens (dont l'étage et le loyer de base), locataires et baux, avec historique conservé.
 - Enregistrement manuel des règlements locataires, CAF ou autres.
 - Import de relevés bancaires CSV, proposition de rapprochement, validation manuelle et détection de doublons.
 - Quittances PDF proposées seulement pour les mois réglés intégralement.
@@ -26,6 +26,8 @@ Copy-Item .env.example .env
 
 Le fichier `.env` contient les paramètres MariaDB. Il est ignoré par Git afin de ne pas versionner le mot de passe. Les coordonnées de la SCI se renseignent ensuite dans l'entrée **Paramètres SCI** de l'application.
 
+Le port du serveur local se règle avec `APP_PORT` dans `.env` (par défaut : `8501`).
+
 Au premier démarrage, l'application crée les tables `biens`, `locataires`, `baux`, `paiements` et `parametres_sci` dans la base `location`, sans supprimer ni modifier d'autres tables. Les éventuelles tables de la première version, nommées en anglais, sont renommées automatiquement en conservant leurs données.
 
 ## Lancement
@@ -45,6 +47,10 @@ Les lignes déjà importées avec les mêmes date, montant et libellé sont igno
 ## Révision annuelle du loyer
 
 Dans **Révisions de loyer**, renseignez la clause du bail, la date annuelle de révision, la date du dernier renouvellement, le DPE et la zone IRL. Le calcul porte sur le loyer hors charges et conserve les deux indices, les périodes IRL, le projet de lettre et l'historique. La mise à jour effective du bail ne se fait qu'en cliquant sur **Appliquer cette révision au bail**.
+
+Lors de la clôture d'un bail, le dernier loyer hors charges est reporté automatiquement comme **loyer de base** du bien. Le bail suivant le propose par défaut et il reste ajustable avant sa création.
+
+Le dépôt de garantie est prérempli à un mois de loyer hors charges lors de la création d'un bail, tout en restant modifiable.
 
 Le module aide à préparer la démarche, mais ne remplace pas une vérification du bail et des règles particulières (convention Anah, loi de 1948, etc.). Les références officielles sont Service-Public pour les conditions de révision et l'Insee pour les valeurs d'IRL.
 

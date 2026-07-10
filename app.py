@@ -131,7 +131,7 @@ def properties() -> None:
         else:
             display = existing.rename(columns={
                 "name": "Nom", "property_type": "Type", "address": "Adresse",
-                "floor": "Étage", "dpe": "DPE", "postal_code": "Code postal", "city": "Ville", "surface": "Surface m²", "active": "Actif",
+                "floor": "Étage", "dpe": "DPE", "base_rent": "Loyer de base", "postal_code": "Code postal", "city": "Ville", "surface": "Surface m²", "active": "Actif",
             })
             st.dataframe(display, hide_index=True, width="stretch")
             choice = st.selectbox(
@@ -171,16 +171,17 @@ def properties() -> None:
             city = c6.text_input("Ville")
             surface = st.number_input("Surface (m²)", min_value=0.0, step=1.0)
             rooms = st.number_input("Nombre de pièces", min_value=0.0, step=0.5)
+            base_rent = st.number_input("Loyer de base hors charges (€)", min_value=0.0, step=10.0)
             notes = st.text_area("Notes")
             if st.form_submit_button("Créer le bien", type="primary"):
                 if not name or not address:
                     st.warning("Le nom et l'adresse sont obligatoires.")
                 else:
                     execute(
-                        """INSERT INTO biens (nom,type_bien,adresse,etage,dpe,code_postal,ville,nombre_pieces,surface,notes)
-                           VALUES (:name,:type,:address,:floor,:dpe,:postal_code,:city,:rooms,:surface,:notes)""",
+                        """INSERT INTO biens (nom,type_bien,adresse,etage,dpe,loyer_base,code_postal,ville,nombre_pieces,surface,notes)
+                           VALUES (:name,:type,:address,:floor,:dpe,:base_rent,:postal_code,:city,:rooms,:surface,:notes)""",
                         {"name": name, "type": prop_type, "address": address, "postal_code": postal_code,
-                         "floor": floor, "dpe": None if dpe == "Non renseigné" else dpe, "city": city, "rooms": rooms or None, "surface": surface or None, "notes": notes},
+                         "floor": floor, "dpe": None if dpe == "Non renseigné" else dpe, "base_rent": base_rent or None, "city": city, "rooms": rooms or None, "surface": surface or None, "notes": notes},
                     )
                     st.success("Bien créé.")
                     st.rerun()
@@ -209,14 +210,15 @@ def properties() -> None:
                 city = c6.text_input("Ville", value=texte_ou_vide(row["city"]))
                 surface = st.number_input("Surface (m²)", min_value=0.0, value=nombre_ou_zero(row["surface"]))
                 rooms = st.number_input("Nombre de pièces", min_value=0.0, value=nombre_ou_zero(row["rooms"]), step=0.5)
+                base_rent = st.number_input("Loyer de base hors charges (€)", min_value=0.0, value=nombre_ou_zero(row["base_rent"]), step=10.0)
                 notes = st.text_area("Notes", value=texte_ou_vide(row["notes"]))
                 active = st.checkbox("Bien actif", value=bool(row["active"]))
                 if st.form_submit_button("Enregistrer les modifications"):
                     execute(
-                        """UPDATE biens SET nom=:name,type_bien=:type,adresse=:address,etage=:floor,dpe=:dpe,
+                        """UPDATE biens SET nom=:name,type_bien=:type,adresse=:address,etage=:floor,dpe=:dpe,loyer_base=:base_rent,
                            code_postal=:postal_code,ville=:city,nombre_pieces=:rooms,surface=:surface,notes=:notes,actif=:active
                            WHERE id=:id""",
-                        {"id": int(target), "name": name, "type": prop_type, "address": address, "floor": floor, "dpe": None if dpe == "Non renseigné" else dpe,
+                        {"id": int(target), "name": name, "type": prop_type, "address": address, "floor": floor, "dpe": None if dpe == "Non renseigné" else dpe, "base_rent": base_rent or None,
                          "postal_code": postal_code, "city": city, "rooms": rooms or None,
                          "surface": surface or None, "notes": notes, "active": active},
                     )
@@ -317,18 +319,20 @@ def leases() -> None:
 
     property_labels = {int(row.id): f"{row['name']} — {row['address']} ({row['property_type']})" for _, row in properties_df.iterrows()}
     tenant_labels = {int(row.id): f"{row.first_name} {row.last_name}" for _, row in tenants_df.iterrows()}
+    property_id = st.selectbox("Bien à louer *", list(property_labels), format_func=property_labels.get)
+    selected_property = properties_df[properties_df.id == property_id].iloc[0]
+    default_rent = nombre_ou_zero(selected_property["base_rent"])
+    st.caption(f"Loyer de base enregistré pour ce bien : {euro(default_rent) if default_rent else 'non renseigné'}")
     with st.form("lease_create", clear_on_submit=True):
-        c1, c2 = st.columns(2)
-        property_id = c1.selectbox("Bien *", list(property_labels), format_func=property_labels.get)
-        tenant_id = c2.selectbox("Locataire *", list(tenant_labels), format_func=tenant_labels.get)
+        tenant_id = st.selectbox("Locataire *", list(tenant_labels), format_func=tenant_labels.get)
         c3, c4 = st.columns(2)
         start_date = c3.date_input("Début du bail *", value=date.today())
         end_date = c4.date_input("Fin du bail (optionnelle)", value=None)
         c5, c6, c7 = st.columns(3)
-        monthly_rent = c5.number_input("Loyer hors charges (€) *", min_value=0.0, step=10.0)
+        monthly_rent = c5.number_input("Loyer hors charges (€) *", min_value=0.0, value=default_rent, step=10.0, key=f"monthly_rent_{property_id}")
         monthly_charges = c6.number_input("Charges mensuelles (€)", min_value=0.0, step=10.0)
         payment_day = c7.number_input("Jour habituel de paiement", min_value=1, max_value=28, value=5)
-        deposit = st.number_input("Dépôt de garantie (€)", min_value=0.0, step=10.0)
+        deposit = st.number_input("Dépôt de garantie (€)", min_value=0.0, value=monthly_rent, step=10.0, key=f"deposit_{property_id}", help="Prérempli avec un mois de loyer hors charges ; ajustable si nécessaire.")
         caf_reference = st.text_input("Référence CAF (facultative)")
         st.caption("Une clause de révision annuelle selon l'IRL INSEE sera systématiquement intégrée au bail.")
         c8, c9 = st.columns(2)
@@ -374,6 +378,8 @@ def leases() -> None:
             if st.button("Clôturer le bail"):
                 execute("UPDATE baux SET actif=FALSE,date_fin=:end_date WHERE id=:id",
                         {"end_date": closing_date, "id": int(target)})
+                execute("""UPDATE biens b JOIN baux ba ON ba.bien_id=b.id
+                           SET b.loyer_base=ba.loyer_mensuel WHERE ba.id=:id""", {"id": int(target)})
                 st.success("Bail clôturé.")
                 st.rerun()
 
