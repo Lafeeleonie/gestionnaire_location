@@ -9,7 +9,7 @@ import streamlit as st
 
 from metier.database import (
     active_leases, execute, first_day, initialise_database, leases_for_month,
-    property_options, query, scalar, tenant_options,
+    organisation, property_options, query, sauvegarder_organisation, scalar, tenant_options,
 )
 from metier.quittances import make_receipt
 from metier.rapprochement import identifiant_transaction, lire_operations_positives, normalise, proposition_bail
@@ -43,10 +43,16 @@ except Exception as exc:
 
 st.title("🏠 Gestion Location")
 st.caption("Locations, règlements, CAF, impayés et quittances.")
-page = st.sidebar.radio(
-    "Navigation",
-    ["Tableau de bord", "Appartements", "Locataires", "Locations", "Relevés bancaires", "Quittances"],
-)
+PAGES = ["Tableau de bord", "Appartements", "Locataires", "Locations", "Relevés bancaires", "Quittances", "Paramètres SCI"]
+page_dans_url = st.query_params.get("page", PAGES[0])
+page_dans_url = page_dans_url if page_dans_url in PAGES else PAGES[0]
+st.sidebar.markdown("### Navigation")
+page = page_dans_url
+for item in PAGES:
+    if st.sidebar.button(item, key=f"nav_{item}", use_container_width=True,
+                         type="primary" if item == page else "secondary"):
+        st.query_params["page"] = item
+        st.rerun()
 
 
 def dashboard() -> None:
@@ -92,7 +98,7 @@ def dashboard() -> None:
         reference = st.text_input("Référence / commentaire")
         if st.form_submit_button("Ajouter le règlement", type="primary"):
             execute(
-                """INSERT INTO payments (lease_id,payment_date,amount,payment_source,reference,covered_month)
+                """INSERT INTO paiements (bail_id,date_paiement,montant,origine_paiement,reference,mois_concerne)
                    VALUES (:lease_id,:payment_date,:amount,:source,:reference,:month)""",
                 {"lease_id": lease_id, "payment_date": payment_date, "amount": amount,
                  "source": source, "reference": reference, "month": month},
@@ -122,19 +128,19 @@ def properties() -> None:
             prop = existing[existing.id == choice].iloc[0]
             st.subheader(f"Historique — {prop['name']}")
             leases_history = query(
-                """SELECT CONCAT(t.first_name, ' ', t.last_name) AS locataire,
-                          l.start_date AS debut, l.end_date AS fin, l.monthly_rent AS loyer,
-                          l.monthly_charges AS charges, l.active AS actif
-                   FROM leases l JOIN tenants t ON t.id=l.tenant_id
-                   WHERE l.property_id=:id ORDER BY l.start_date DESC""", {"id": int(choice)}
+                """SELECT CONCAT(t.prenom, ' ', t.nom) AS locataire,
+                          b.date_debut AS debut, b.date_fin AS fin, b.loyer_mensuel AS loyer,
+                          b.charges_mensuelles AS charges, b.actif AS actif
+                   FROM baux b JOIN locataires t ON t.id=b.locataire_id
+                   WHERE b.bien_id=:id ORDER BY b.date_debut DESC""", {"id": int(choice)}
             )
             st.caption("Occupations")
             st.dataframe(leases_history, hide_index=True, use_container_width=True)
             payments_history = query(
-                """SELECT p.payment_date AS date, CONCAT(t.first_name, ' ', t.last_name) AS locataire,
-                          p.amount AS montant, p.payment_source AS origine, p.covered_month AS mois, p.reference
-                   FROM payments p JOIN leases l ON l.id=p.lease_id JOIN tenants t ON t.id=l.tenant_id
-                   WHERE l.property_id=:id ORDER BY p.payment_date DESC""", {"id": int(choice)}
+                """SELECT p.date_paiement AS date, CONCAT(t.prenom, ' ', t.nom) AS locataire,
+                          p.montant, p.origine_paiement AS origine, p.mois_concerne AS mois, p.reference
+                   FROM paiements p JOIN baux b ON b.id=p.bail_id JOIN locataires t ON t.id=b.locataire_id
+                   WHERE b.bien_id=:id ORDER BY p.date_paiement DESC""", {"id": int(choice)}
             )
             st.caption("Règlements reçus")
             st.dataframe(payments_history, hide_index=True, use_container_width=True)
@@ -156,7 +162,7 @@ def properties() -> None:
                     st.warning("Le nom et l'adresse sont obligatoires.")
                 else:
                     execute(
-                        """INSERT INTO properties (name,property_type,address,postal_code,city,rooms,surface,notes)
+                        """INSERT INTO biens (nom,type_bien,adresse,code_postal,ville,nombre_pieces,surface,notes)
                            VALUES (:name,:type,:address,:postal_code,:city,:rooms,:surface,:notes)""",
                         {"name": name, "type": prop_type, "address": address, "postal_code": postal_code,
                          "city": city, "rooms": rooms or None, "surface": surface or None, "notes": notes},
@@ -188,8 +194,8 @@ def properties() -> None:
                 active = st.checkbox("Bien actif", value=bool(row["active"]))
                 if st.form_submit_button("Enregistrer les modifications"):
                     execute(
-                        """UPDATE properties SET name=:name,property_type=:type,address=:address,
-                           postal_code=:postal_code,city=:city,rooms=:rooms,surface=:surface,notes=:notes,active=:active
+                        """UPDATE biens SET nom=:name,type_bien=:type,adresse=:address,
+                           code_postal=:postal_code,ville=:city,nombre_pieces=:rooms,surface=:surface,notes=:notes,actif=:active
                            WHERE id=:id""",
                         {"id": int(target), "name": name, "type": prop_type, "address": address,
                          "postal_code": postal_code, "city": city, "rooms": rooms or None,
@@ -228,7 +234,7 @@ def tenants() -> None:
                     st.warning("Le prénom et le nom sont obligatoires.")
                 else:
                     execute(
-                        """INSERT INTO tenants (first_name,last_name,email,phone,current_address,notes)
+                        """INSERT INTO locataires (prenom,nom,email,telephone,adresse_actuelle,notes)
                            VALUES (:first_name,:last_name,:email,:phone,:address,:notes)""",
                         {"first_name": first_name, "last_name": last_name, "email": email, "phone": phone,
                          "address": address, "notes": notes},
@@ -259,8 +265,8 @@ def tenants() -> None:
                 active = st.checkbox("Locataire actif", value=bool(row["active"]))
                 if st.form_submit_button("Enregistrer les modifications"):
                     execute(
-                        """UPDATE tenants SET first_name=:first_name,last_name=:last_name,email=:email,
-                           phone=:phone,current_address=:address,notes=:notes,active=:active WHERE id=:id""",
+                        """UPDATE locataires SET prenom=:first_name,nom=:last_name,email=:email,
+                           telephone=:phone,adresse_actuelle=:address,notes=:notes,actif=:active WHERE id=:id""",
                         {"id": int(target), "first_name": first_name, "last_name": last_name, "email": email,
                          "phone": phone, "address": address, "notes": notes, "active": active},
                     )
@@ -307,7 +313,7 @@ def leases() -> None:
         caf_reference = st.text_input("Référence CAF (facultative)")
         notes = st.text_area("Notes du bail")
         if st.form_submit_button("Créer le bail", type="primary"):
-            overlap = scalar("SELECT COUNT(*) FROM leases WHERE property_id=:property_id AND active=TRUE",
+            overlap = scalar("SELECT COUNT(*) FROM baux WHERE bien_id=:property_id AND actif=TRUE",
                              {"property_id": property_id})
             if monthly_rent <= 0:
                 st.warning("Le loyer doit être supérieur à zéro.")
@@ -315,8 +321,8 @@ def leases() -> None:
                 st.warning("Ce bien a déjà une location active. Clôturez-la avant d'en créer une autre.")
             else:
                 execute(
-                    """INSERT INTO leases (property_id,tenant_id,start_date,end_date,monthly_rent,monthly_charges,
-                       payment_day,deposit,caf_reference,notes)
+                    """INSERT INTO baux (bien_id,locataire_id,date_debut,date_fin,loyer_mensuel,charges_mensuelles,
+                       jour_paiement,depot_garantie,reference_caf,notes)
                        VALUES (:property_id,:tenant_id,:start_date,:end_date,:monthly_rent,:monthly_charges,
                        :payment_day,:deposit,:caf_reference,:notes)""",
                     {"property_id": property_id, "tenant_id": tenant_id, "start_date": start_date,
@@ -338,7 +344,7 @@ def leases() -> None:
             )
             closing_date = st.date_input("Date de fin", value=date.today())
             if st.button("Clôturer le bail"):
-                execute("UPDATE leases SET active=FALSE,end_date=:end_date WHERE id=:id",
+                execute("UPDATE baux SET actif=FALSE,date_fin=:end_date WHERE id=:id",
                         {"end_date": closing_date, "id": int(target)})
                 st.success("Bail clôturé.")
                 st.rerun()
@@ -408,9 +414,9 @@ def import_bank() -> None:
                     continue
                 row = staged.loc[row_index]
                 transaction_id = identifiant_transaction(row)
-                if not scalar("SELECT COUNT(*) FROM payments WHERE bank_transaction_id=:id", {"id": transaction_id}):
+                if not scalar("SELECT COUNT(*) FROM paiements WHERE identifiant_transaction=:id", {"id": transaction_id}):
                     execute(
-                        """INSERT INTO payments (lease_id,payment_date,amount,payment_source,reference,bank_transaction_id,covered_month)
+                        """INSERT INTO paiements (bail_id,date_paiement,montant,origine_paiement,reference,identifiant_transaction,mois_concerne)
                            VALUES (:lease,:payment_date,:amount,:source,:reference,:transaction_id,:month)""",
                         {"lease": int(lease_id), "payment_date": row.date, "amount": float(row.amount),
                          "source": sources[row_index], "reference": str(row.reference),
@@ -436,13 +442,51 @@ def receipts() -> None:
     lease_id = st.selectbox("Location réglée", list(labels), format_func=labels.get)
     lease = full[full.id == lease_id].iloc[0]
     st.success(f"Règlement complet enregistré : {euro(lease.paid_amount)}.")
-    pdf = make_receipt(lease, month, float(lease.paid_amount))
+    details_sci = organisation()
+    if not details_sci["legal_name"] or not details_sci["address"]:
+        st.warning("Renseignez les coordonnées de la SCI dans « Paramètres SCI » avant d'éditer une quittance.")
+        return
+    pdf = make_receipt(lease, month, float(lease.paid_amount), details_sci)
     filename = re.sub(r"[^a-zA-Z0-9_-]", "_", str(lease.property_name))
     st.download_button(
         "Télécharger la quittance PDF", data=pdf,
         file_name=f"quittance_{filename}_{month.strftime('%Y_%m')}.pdf",
         mime="application/pdf", type="primary",
     )
+
+
+def settings_sci() -> None:
+    st.header("Paramètres de la SCI")
+    st.write("Ces informations sont enregistrées dans MariaDB et reprises sur les quittances.")
+    details = organisation()
+    formes = ["SCI", "SARL de famille", "Autre"]
+    with st.form("sci_settings"):
+        c1, c2 = st.columns(2)
+        legal_name = c1.text_input("Dénomination sociale *", value=details["legal_name"])
+        legal_form = c2.selectbox("Forme juridique", formes, index=formes.index(details["legal_form"]) if details["legal_form"] in formes else 0)
+        c3, c4 = st.columns(2)
+        siren = c3.text_input("SIREN", value=details["siren"], help="9 chiffres. Il identifie la société.")
+        siret = c4.text_input("SIRET", value=details["siret"], help="14 chiffres. Il identifie l'établissement.")
+        c5, c6 = st.columns(2)
+        capital = c5.text_input("Capital social", value=details["capital"], placeholder="Ex. 1 000 €")
+        rcs = c6.text_input("Immatriculation RCS", value=details["rcs"], placeholder="Ex. RCS Lyon 123 456 789")
+        address = st.text_area("Adresse du siège social *", value=details["address"], height=80)
+        c7, c8 = st.columns(2)
+        email = c7.text_input("E-mail", value=details["email"])
+        phone = c8.text_input("Téléphone", value=details["phone"])
+        if st.form_submit_button("Enregistrer les informations SCI", type="primary"):
+            siren_clean = "".join(character for character in siren if character.isdigit())
+            siret_clean = "".join(character for character in siret if character.isdigit())
+            if not legal_name or not address:
+                st.warning("La dénomination et l'adresse du siège sont obligatoires.")
+            elif siren_clean and len(siren_clean) != 9:
+                st.warning("Le SIREN doit contenir 9 chiffres.")
+            elif siret_clean and len(siret_clean) != 14:
+                st.warning("Le SIRET doit contenir 14 chiffres.")
+            else:
+                sauvegarder_organisation({"legal_name": legal_name, "legal_form": legal_form, "siren": siren_clean, "siret": siret_clean, "capital": capital, "rcs": rcs, "address": address, "email": email, "phone": phone})
+                st.success("Informations de la SCI enregistrées.")
+                st.rerun()
 
 
 {
@@ -452,4 +496,5 @@ def receipts() -> None:
     "Locations": leases,
     "Relevés bancaires": import_bank,
     "Quittances": receipts,
+    "Paramètres SCI": settings_sci,
 }[page]()

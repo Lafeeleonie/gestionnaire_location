@@ -9,6 +9,8 @@ Application Streamlit en français pour piloter un parc locatif : appartements n
 - Enregistrement manuel des règlements locataires, CAF ou autres.
 - Import de relevés bancaires CSV, proposition de rapprochement, validation manuelle et détection de doublons.
 - Quittances PDF proposées seulement pour les mois réglés intégralement.
+- Fiche SCI : dénomination, siège social, SIREN/SIRET, capital, RCS et coordonnées, reportés sur les quittances.
+- Navigation par menu vertical ; la page courante est conservée dans l'URL après un rechargement.
 
 ## Installation (une seule fois)
 
@@ -20,9 +22,9 @@ py -m venv .venv
 Copy-Item .env.example .env
 ```
 
-Le fichier `.env` contient les paramètres MariaDB. Il est ignoré par Git afin de ne pas versionner le mot de passe. Complétez aussi `LESSOR_NAME` et `LESSOR_ADDRESS` afin que les quittances PDF comportent vos coordonnées.
+Le fichier `.env` contient les paramètres MariaDB. Il est ignoré par Git afin de ne pas versionner le mot de passe. Les coordonnées de la SCI se renseignent ensuite dans l'entrée **Paramètres SCI** de l'application.
 
-Au premier démarrage, l'application crée les tables `properties`, `tenants`, `leases` et `payments` dans la base `location`, sans supprimer ni modifier d'autres tables.
+Au premier démarrage, l'application crée les tables `biens`, `locataires`, `baux`, `paiements` et `parametres_sci` dans la base `location`, sans supprimer ni modifier d'autres tables. Les éventuelles tables de la première version, nommées en anglais, sont renommées automatiquement en conservant leurs données.
 
 ## Lancement
 
@@ -43,4 +45,3 @@ Les lignes déjà importées avec les mêmes date, montant et libellé sont igno
 - `app.py` : interface Streamlit uniquement.
 - `metier/` : accès MariaDB, suivi mensuel, règles de rapprochement bancaire et quittances.
 - `run_location.bat` : lance l'application depuis le bon dossier.
-

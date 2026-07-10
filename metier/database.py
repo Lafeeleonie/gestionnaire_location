@@ -27,53 +27,83 @@ def get_engine() -> Engine:
     return create_engine(_database_url(), pool_pre_ping=True, future=True)
 
 
+def _migrer_noms_anglophones(conn) -> None:
+    """Renomme les tables/colonnes des premières versions sans perdre les données."""
+    tables = set(conn.execute(text("SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE()")).scalars())
+    for ancien, nouveau in [("properties", "biens"), ("tenants", "locataires"), ("leases", "baux"), ("payments", "paiements"), ("organization_settings", "parametres_sci")]:
+        if ancien in tables and nouveau not in tables:
+            conn.execute(text(f"RENAME TABLE `{ancien}` TO `{nouveau}`"))
+
+    changements = {
+        "biens": [("name", "nom", "VARCHAR(150) NOT NULL"), ("property_type", "type_bien", "ENUM('Appartement','Meublé','Garage') NOT NULL DEFAULT 'Appartement'"), ("address", "adresse", "VARCHAR(255) NOT NULL"), ("postal_code", "code_postal", "VARCHAR(12)"), ("city", "ville", "VARCHAR(100)"), ("rooms", "nombre_pieces", "DECIMAL(4,1)"), ("active", "actif", "BOOLEAN NOT NULL DEFAULT TRUE"), ("created_at", "cree_le", "TIMESTAMP DEFAULT CURRENT_TIMESTAMP")],
+        "locataires": [("first_name", "prenom", "VARCHAR(100) NOT NULL"), ("last_name", "nom", "VARCHAR(100) NOT NULL"), ("phone", "telephone", "VARCHAR(50)"), ("current_address", "adresse_actuelle", "VARCHAR(255)"), ("active", "actif", "BOOLEAN NOT NULL DEFAULT TRUE"), ("created_at", "cree_le", "TIMESTAMP DEFAULT CURRENT_TIMESTAMP")],
+        "baux": [("property_id", "bien_id", "INT NOT NULL"), ("tenant_id", "locataire_id", "INT NOT NULL"), ("start_date", "date_debut", "DATE NOT NULL"), ("end_date", "date_fin", "DATE NULL"), ("monthly_rent", "loyer_mensuel", "DECIMAL(10,2) NOT NULL"), ("monthly_charges", "charges_mensuelles", "DECIMAL(10,2) NOT NULL DEFAULT 0"), ("payment_day", "jour_paiement", "TINYINT NOT NULL DEFAULT 5"), ("deposit", "depot_garantie", "DECIMAL(10,2) NOT NULL DEFAULT 0"), ("caf_reference", "reference_caf", "VARCHAR(100)"), ("active", "actif", "BOOLEAN NOT NULL DEFAULT TRUE"), ("created_at", "cree_le", "TIMESTAMP DEFAULT CURRENT_TIMESTAMP")],
+        "paiements": [("lease_id", "bail_id", "INT NOT NULL"), ("payment_date", "date_paiement", "DATE NOT NULL"), ("amount", "montant", "DECIMAL(10,2) NOT NULL"), ("payment_source", "origine_paiement", "ENUM('Locataire','CAF','Autre') NOT NULL DEFAULT 'Locataire'"), ("bank_transaction_id", "identifiant_transaction", "VARCHAR(180) NULL"), ("covered_month", "mois_concerne", "DATE NULL"), ("created_at", "cree_le", "TIMESTAMP DEFAULT CURRENT_TIMESTAMP")],
+        "parametres_sci": [("legal_name", "denomination_sociale", "VARCHAR(180) NOT NULL"), ("legal_form", "forme_juridique", "VARCHAR(80) NOT NULL DEFAULT 'SCI'"), ("capital", "capital_social", "VARCHAR(80)"), ("address", "adresse_siege", "TEXT"), ("phone", "telephone", "VARCHAR(50)"), ("updated_at", "mis_a_jour_le", "TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP")],
+    }
+    for table, colonnes in changements.items():
+        existe = set(conn.execute(text("SELECT column_name FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name=:table"), {"table": table}).scalars())
+        for ancien, nouveau, definition in colonnes:
+            if ancien in existe and nouveau not in existe:
+                conn.execute(text(f"ALTER TABLE `{table}` CHANGE COLUMN `{ancien}` `{nouveau}` {definition}"))
+
+
 def initialise_database() -> None:
     """Crée les tables au premier démarrage, sans écraser les données."""
     statements = [
-        """CREATE TABLE IF NOT EXISTS properties (
+        """CREATE TABLE IF NOT EXISTS biens (
             id INT AUTO_INCREMENT PRIMARY KEY,
-            name VARCHAR(150) NOT NULL,
-            property_type ENUM('Appartement','Meublé','Garage') NOT NULL DEFAULT 'Appartement',
-            address VARCHAR(255) NOT NULL,
-            postal_code VARCHAR(12), city VARCHAR(100),
-            rooms DECIMAL(4,1), surface DECIMAL(8,2),
-            notes TEXT, active BOOLEAN NOT NULL DEFAULT TRUE,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            nom VARCHAR(150) NOT NULL,
+            type_bien ENUM('Appartement','Meublé','Garage') NOT NULL DEFAULT 'Appartement',
+            adresse VARCHAR(255) NOT NULL,
+            code_postal VARCHAR(12), ville VARCHAR(100),
+            nombre_pieces DECIMAL(4,1), surface DECIMAL(8,2),
+            notes TEXT, actif BOOLEAN NOT NULL DEFAULT TRUE,
+            cree_le TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
-        """CREATE TABLE IF NOT EXISTS tenants (
+        """CREATE TABLE IF NOT EXISTS locataires (
             id INT AUTO_INCREMENT PRIMARY KEY,
-            first_name VARCHAR(100) NOT NULL, last_name VARCHAR(100) NOT NULL,
-            email VARCHAR(150), phone VARCHAR(50),
-            current_address VARCHAR(255), notes TEXT,
-            active BOOLEAN NOT NULL DEFAULT TRUE,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            prenom VARCHAR(100) NOT NULL, nom VARCHAR(100) NOT NULL,
+            email VARCHAR(150), telephone VARCHAR(50),
+            adresse_actuelle VARCHAR(255), notes TEXT,
+            actif BOOLEAN NOT NULL DEFAULT TRUE,
+            cree_le TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
-        """CREATE TABLE IF NOT EXISTS leases (
+        """CREATE TABLE IF NOT EXISTS baux (
             id INT AUTO_INCREMENT PRIMARY KEY,
-            property_id INT NOT NULL, tenant_id INT NOT NULL,
-            start_date DATE NOT NULL, end_date DATE NULL,
-            monthly_rent DECIMAL(10,2) NOT NULL,
-            monthly_charges DECIMAL(10,2) NOT NULL DEFAULT 0,
-            payment_day TINYINT NOT NULL DEFAULT 5,
-            deposit DECIMAL(10,2) NOT NULL DEFAULT 0,
-            caf_reference VARCHAR(100), notes TEXT,
-            active BOOLEAN NOT NULL DEFAULT TRUE,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            CONSTRAINT fk_lease_property FOREIGN KEY (property_id) REFERENCES properties(id),
-            CONSTRAINT fk_lease_tenant FOREIGN KEY (tenant_id) REFERENCES tenants(id)
+            bien_id INT NOT NULL, locataire_id INT NOT NULL,
+            date_debut DATE NOT NULL, date_fin DATE NULL,
+            loyer_mensuel DECIMAL(10,2) NOT NULL,
+            charges_mensuelles DECIMAL(10,2) NOT NULL DEFAULT 0,
+            jour_paiement TINYINT NOT NULL DEFAULT 5,
+            depot_garantie DECIMAL(10,2) NOT NULL DEFAULT 0,
+            reference_caf VARCHAR(100), notes TEXT,
+            actif BOOLEAN NOT NULL DEFAULT TRUE,
+            cree_le TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            CONSTRAINT fk_bail_bien FOREIGN KEY (bien_id) REFERENCES biens(id),
+            CONSTRAINT fk_bail_locataire FOREIGN KEY (locataire_id) REFERENCES locataires(id)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
-        """CREATE TABLE IF NOT EXISTS payments (
+        """CREATE TABLE IF NOT EXISTS paiements (
             id INT AUTO_INCREMENT PRIMARY KEY,
-            lease_id INT NOT NULL, payment_date DATE NOT NULL,
-            amount DECIMAL(10,2) NOT NULL,
-            payment_source ENUM('Locataire','CAF','Autre') NOT NULL DEFAULT 'Locataire',
-            reference VARCHAR(255), bank_transaction_id VARCHAR(180) NULL UNIQUE,
-            covered_month DATE NULL, notes TEXT,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            CONSTRAINT fk_payment_lease FOREIGN KEY (lease_id) REFERENCES leases(id)
+            bail_id INT NOT NULL, date_paiement DATE NOT NULL,
+            montant DECIMAL(10,2) NOT NULL,
+            origine_paiement ENUM('Locataire','CAF','Autre') NOT NULL DEFAULT 'Locataire',
+            reference VARCHAR(255), identifiant_transaction VARCHAR(180) NULL UNIQUE,
+            mois_concerne DATE NULL, notes TEXT,
+            cree_le TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            CONSTRAINT fk_paiement_bail FOREIGN KEY (bail_id) REFERENCES baux(id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+        """CREATE TABLE IF NOT EXISTS parametres_sci (
+            id TINYINT PRIMARY KEY,
+            denomination_sociale VARCHAR(180) NOT NULL,
+            forme_juridique VARCHAR(80) NOT NULL DEFAULT 'SCI',
+            siren VARCHAR(14), siret VARCHAR(20), capital_social VARCHAR(80), rcs VARCHAR(150),
+            adresse_siege TEXT, email VARCHAR(150), telephone VARCHAR(50),
+            mis_a_jour_le TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
     ]
     with get_engine().begin() as conn:
+        _migrer_noms_anglophones(conn)
         for statement in statements:
             conn.execute(text(statement))
 
@@ -97,35 +127,61 @@ def first_day(value: date) -> date:
 
 
 def property_options(active_only: bool = False) -> pd.DataFrame:
-    clause = "WHERE active = TRUE" if active_only else ""
-    return query(f"SELECT id, name, property_type, address, postal_code, city, rooms, surface, notes, active FROM properties {clause} ORDER BY name")
+    clause = "WHERE actif = TRUE" if active_only else ""
+    return query(f"SELECT id, nom AS name, type_bien AS property_type, adresse AS address, code_postal AS postal_code, ville AS city, nombre_pieces AS rooms, surface, notes, actif AS active FROM biens {clause} ORDER BY nom")
 
 
 def tenant_options(active_only: bool = False) -> pd.DataFrame:
-    clause = "WHERE active = TRUE" if active_only else ""
-    return query(f"SELECT id, first_name, last_name, email, phone, current_address, notes, active FROM tenants {clause} ORDER BY last_name, first_name")
+    clause = "WHERE actif = TRUE" if active_only else ""
+    return query(f"SELECT id, prenom AS first_name, nom AS last_name, email, telephone AS phone, adresse_actuelle AS current_address, notes, actif AS active FROM locataires {clause} ORDER BY nom, prenom")
 
 
 def leases_for_month(month: date) -> pd.DataFrame:
     return query(
-        """SELECT l.*, p.name AS property_name, p.property_type, p.address,
-                  t.first_name, t.last_name, t.email, t.phone,
-                  (l.monthly_rent + l.monthly_charges) AS due_amount,
-                  COALESCE((SELECT SUM(pa.amount) FROM payments pa
-                    WHERE pa.lease_id = l.id AND pa.covered_month = :month), 0) AS paid_amount
-           FROM leases l JOIN properties p ON p.id=l.property_id JOIN tenants t ON t.id=l.tenant_id
-           WHERE l.active=TRUE AND l.start_date <= LAST_DAY(:month)
-             AND (l.end_date IS NULL OR l.end_date >= :month)
-           ORDER BY p.name, t.last_name""",
+        """SELECT l.id, l.loyer_mensuel AS monthly_rent, l.charges_mensuelles AS monthly_charges,
+                  l.jour_paiement AS payment_day, l.date_debut AS start_date, l.date_fin AS end_date,
+                  p.nom AS property_name, p.type_bien AS property_type, p.adresse AS address,
+                  t.prenom AS first_name, t.nom AS last_name, t.email, t.telephone AS phone,
+                  (l.loyer_mensuel + l.charges_mensuelles) AS due_amount,
+                  COALESCE((SELECT SUM(pa.montant) FROM paiements pa
+                    WHERE pa.bail_id = l.id AND pa.mois_concerne = :month), 0) AS paid_amount
+           FROM baux l JOIN biens p ON p.id=l.bien_id JOIN locataires t ON t.id=l.locataire_id
+           WHERE l.actif=TRUE AND l.date_debut <= LAST_DAY(:month)
+             AND (l.date_fin IS NULL OR l.date_fin >= :month)
+           ORDER BY p.nom, t.nom""",
         {"month": first_day(month)},
     )
 
 
 def active_leases() -> pd.DataFrame:
     return query(
-        """SELECT l.*, p.name AS property_name, t.first_name, t.last_name,
-                  (l.monthly_rent + l.monthly_charges) AS due_amount
-           FROM leases l JOIN properties p ON p.id=l.property_id JOIN tenants t ON t.id=l.tenant_id
-           WHERE l.active=TRUE ORDER BY p.name, t.last_name"""
+        """SELECT l.id, l.date_debut AS start_date, l.date_fin AS end_date,
+                  l.loyer_mensuel AS monthly_rent, l.charges_mensuelles AS monthly_charges,
+                  l.jour_paiement AS payment_day, l.depot_garantie AS deposit,
+                  p.nom AS property_name, t.prenom AS first_name, t.nom AS last_name,
+                  (l.loyer_mensuel + l.charges_mensuelles) AS due_amount
+           FROM baux l JOIN biens p ON p.id=l.bien_id JOIN locataires t ON t.id=l.locataire_id
+           WHERE l.actif=TRUE ORDER BY p.nom, t.nom"""
     )
 
+
+def organisation() -> dict:
+    """Renvoie les informations de la SCI, avec des valeurs sûres si non renseignées."""
+    data = query("""SELECT denomination_sociale AS legal_name, forme_juridique AS legal_form,
+                          siren, siret, capital_social AS capital, rcs, adresse_siege AS address,
+                          email, telephone AS phone FROM parametres_sci WHERE id=1""")
+    if data.empty:
+        return {"legal_name": "", "legal_form": "SCI", "siren": "", "siret": "", "capital": "", "rcs": "", "address": "", "email": "", "phone": ""}
+    return data.iloc[0].to_dict()
+
+
+def sauvegarder_organisation(details: dict) -> None:
+    """Crée ou met à jour l'unique fiche de la société bailleresse."""
+    execute(
+        """INSERT INTO parametres_sci (id,denomination_sociale,forme_juridique,siren,siret,capital_social,rcs,adresse_siege,email,telephone)
+           VALUES (1,:legal_name,:legal_form,:siren,:siret,:capital,:rcs,:address,:email,:phone)
+           ON DUPLICATE KEY UPDATE denomination_sociale=VALUES(denomination_sociale),forme_juridique=VALUES(forme_juridique),
+           siren=VALUES(siren),siret=VALUES(siret),capital_social=VALUES(capital_social),rcs=VALUES(rcs),
+           adresse_siege=VALUES(adresse_siege),email=VALUES(email),telephone=VALUES(telephone)""",
+        details,
+    )

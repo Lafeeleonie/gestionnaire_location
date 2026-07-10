@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from io import BytesIO
 from datetime import date
-import os
 
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.units import cm
@@ -16,7 +15,7 @@ def _euro(value: float) -> str:
     return f"{float(value):,.2f} €".replace(",", " ").replace(".", ",")
 
 
-def make_receipt(lease, month: date, paid: float) -> bytes:
+def make_receipt(lease, month: date, paid: float, organisation: dict) -> bytes:
     buffer = BytesIO()
     pdf = canvas.Canvas(buffer, pagesize=A4)
     width, height = A4
@@ -30,9 +29,10 @@ def make_receipt(lease, month: date, paid: float) -> bytes:
     pdf.setFont("Helvetica-Bold", 11)
     pdf.drawString(2 * cm, y, "Bailleur")
     pdf.setFont("Helvetica", 10)
-    bailleur = os.getenv("LESSOR_NAME", "À compléter")
-    adresse_bailleur = os.getenv("LESSOR_ADDRESS", "À compléter")
-    pdf.drawString(2 * cm, y - 0.55 * cm, bailleur)
+    bailleur = organisation.get("legal_name") or "Coordonnées de la SCI à compléter"
+    forme = organisation.get("legal_form") or "SCI"
+    adresse_bailleur = organisation.get("address") or ""
+    pdf.drawString(2 * cm, y - 0.55 * cm, f"{forme} {bailleur}")
     for index, line in enumerate(adresse_bailleur.replace("\\n", "\n").splitlines()[:2]):
         pdf.drawString(2 * cm, y - (1.05 + index * 0.42) * cm, line)
     pdf.setFont("Helvetica-Bold", 11)
@@ -40,7 +40,7 @@ def make_receipt(lease, month: date, paid: float) -> bytes:
     pdf.setFont("Helvetica", 10)
     pdf.drawString(width / 2, y - 0.55 * cm, f"{lease['first_name']} {lease['last_name']}")
 
-    y -= 2.2 * cm
+    y -= 2.5 * cm
     pdf.setFont("Helvetica-Bold", 11)
     pdf.drawString(2 * cm, y, "Logement concerné")
     pdf.setFont("Helvetica", 10)
@@ -65,5 +65,14 @@ def make_receipt(lease, month: date, paid: float) -> bytes:
     pdf.drawString(2 * cm, y - 1.7 * cm, f"Fait le {date.today().strftime('%d/%m/%Y')}")
     pdf.setFont("Helvetica-Oblique", 8)
     pdf.drawString(2 * cm, 1.8 * cm, "Cette quittance ne vaut que pour les sommes effectivement réglées.")
+    mentions = []
+    if organisation.get("siren"):
+        mentions.append(f"SIREN {organisation['siren']}")
+    if organisation.get("siret"):
+        mentions.append(f"SIRET {organisation['siret']}")
+    if organisation.get("rcs"):
+        mentions.append(str(organisation["rcs"]))
+    if mentions:
+        pdf.drawRightString(width - 2 * cm, 1.8 * cm, " — ".join(mentions))
     pdf.save()
     return buffer.getvalue()
