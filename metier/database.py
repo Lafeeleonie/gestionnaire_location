@@ -75,6 +75,8 @@ def _migrer_noms_anglophones(conn) -> None:
         ("biens", "depenses_energie_min", "DECIMAL(10,2) NULL AFTER dpe"),
         ("biens", "depenses_energie_max", "DECIMAL(10,2) NULL AFTER depenses_energie_min"),
         ("biens", "annee_reference_energie", "SMALLINT NULL AFTER depenses_energie_max"),
+        ("locataires", "date_naissance", "DATE NULL AFTER nom"),
+        ("locataires", "pays_naissance", "VARCHAR(100) NULL AFTER date_naissance"),
         ("baux", "date_signature", "DATE NULL AFTER date_debut"),
         ("baux", "mode_charges", "VARCHAR(80) NULL AFTER charges_mensuelles"),
         ("baux", "periodicite_paiement", "VARCHAR(40) NULL AFTER jour_paiement"),
@@ -138,6 +140,7 @@ def initialise_database() -> None:
         """CREATE TABLE IF NOT EXISTS locataires (
             id INT AUTO_INCREMENT PRIMARY KEY,
             prenom VARCHAR(100) NOT NULL, nom VARCHAR(100) NOT NULL,
+            date_naissance DATE NULL, pays_naissance VARCHAR(100) NULL,
             email VARCHAR(150), telephone VARCHAR(50),
             adresse_actuelle VARCHAR(255), notes TEXT,
             actif BOOLEAN NOT NULL DEFAULT TRUE,
@@ -236,6 +239,14 @@ def initialise_database() -> None:
             CONSTRAINT fk_document_bail FOREIGN KEY (bail_id) REFERENCES baux(id),
             CONSTRAINT fk_document_locataire FOREIGN KEY (locataire_id) REFERENCES locataires(id)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+        """CREATE TABLE IF NOT EXISTS documents_locataire (
+            id INT AUTO_INCREMENT PRIMARY KEY, locataire_id INT NOT NULL,
+            type_document VARCHAR(80) NOT NULL, nom_fichier VARCHAR(255) NOT NULL,
+            chemin_fichier VARCHAR(500) NOT NULL, mime_type VARCHAR(120), taille_octets INT,
+            cree_le TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE KEY uq_document_locataire (locataire_id,type_document,nom_fichier),
+            CONSTRAINT fk_document_identite_locataire FOREIGN KEY (locataire_id) REFERENCES locataires(id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
         """CREATE TABLE IF NOT EXISTS diagnostics_logement (
             id INT AUTO_INCREMENT PRIMARY KEY, bien_id INT NOT NULL,
             type_diagnostic VARCHAR(50) NOT NULL, nom_fichier VARCHAR(255) NOT NULL,
@@ -289,7 +300,7 @@ def property_options(active_only: bool = False) -> pd.DataFrame:
 
 def tenant_options(active_only: bool = False) -> pd.DataFrame:
     clause = "WHERE actif = TRUE" if active_only else ""
-    return query(f"SELECT id, prenom AS first_name, nom AS last_name, email, telephone AS phone, adresse_actuelle AS current_address, notes, actif AS active FROM locataires {clause} ORDER BY nom, prenom")
+    return query(f"SELECT id, prenom AS first_name, nom AS last_name, date_naissance AS birth_date, pays_naissance AS birth_country, email, telephone AS phone, adresse_actuelle AS current_address, notes, actif AS active FROM locataires {clause} ORDER BY nom, prenom")
 
 
 def leases_for_month(month: date) -> pd.DataFrame:
@@ -461,6 +472,29 @@ def enregistrer_document_locatif(bail_id: int, locataire_id: int, type_document:
         {"bail_id": bail_id, "locataire_id": locataire_id, "type_document": type_document,
          "nom_fichier": nom_fichier, "chemin_fichier": chemin_fichier, "mime_type": mime_type,
          "taille_octets": taille_octets},
+    )
+
+
+def enregistrer_document_locataire(locataire_id: int, type_document: str, nom_fichier: str,
+                                   chemin_fichier: str, mime_type: str, taille_octets: int) -> None:
+    execute(
+        """INSERT INTO documents_locataire (locataire_id,type_document,nom_fichier,chemin_fichier,mime_type,taille_octets)
+           VALUES (:locataire_id,:type_document,:nom_fichier,:chemin_fichier,:mime_type,:taille_octets)
+           ON DUPLICATE KEY UPDATE chemin_fichier=VALUES(chemin_fichier),mime_type=VALUES(mime_type),taille_octets=VALUES(taille_octets)""",
+        {"locataire_id": locataire_id, "type_document": type_document, "nom_fichier": nom_fichier,
+         "chemin_fichier": chemin_fichier, "mime_type": mime_type, "taille_octets": taille_octets},
+    )
+
+
+def documents_du_locataire(locataire_id: int) -> pd.DataFrame:
+    """Liste les documents d'identité et les documents rattachés aux baux du locataire."""
+    return query(
+        """SELECT type_document, nom_fichier, chemin_fichier, mime_type, taille_octets, cree_le
+           FROM documents_locataire WHERE locataire_id=:id
+           UNION ALL
+           SELECT type_document, nom_fichier, chemin_fichier, mime_type, taille_octets, cree_le
+           FROM documents_locatifs WHERE locataire_id=:id
+           ORDER BY cree_le DESC""", {"id": locataire_id}
     )
 
 
