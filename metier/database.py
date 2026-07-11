@@ -227,6 +227,15 @@ def initialise_database() -> None:
             pdf LONGBLOB NOT NULL, rapport_controle TEXT, genere_le TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             CONSTRAINT fk_archive_bail FOREIGN KEY (bail_id) REFERENCES baux(id)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+        """CREATE TABLE IF NOT EXISTS documents_locatifs (
+            id INT AUTO_INCREMENT PRIMARY KEY, bail_id INT NOT NULL, locataire_id INT NOT NULL,
+            type_document VARCHAR(80) NOT NULL, nom_fichier VARCHAR(255) NOT NULL,
+            chemin_fichier VARCHAR(500) NOT NULL, mime_type VARCHAR(120), taille_octets INT,
+            cree_le TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE KEY uq_document_classement (bail_id,type_document,nom_fichier),
+            CONSTRAINT fk_document_bail FOREIGN KEY (bail_id) REFERENCES baux(id),
+            CONSTRAINT fk_document_locataire FOREIGN KEY (locataire_id) REFERENCES locataires(id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
         """CREATE TABLE IF NOT EXISTS diagnostics_logement (
             id INT AUTO_INCREMENT PRIMARY KEY, bien_id INT NOT NULL,
             type_diagnostic VARCHAR(50) NOT NULL, nom_fichier VARCHAR(255) NOT NULL,
@@ -285,7 +294,7 @@ def tenant_options(active_only: bool = False) -> pd.DataFrame:
 
 def leases_for_month(month: date) -> pd.DataFrame:
     return query(
-        """SELECT l.id, l.loyer_mensuel AS monthly_rent, l.charges_mensuelles AS monthly_charges,
+        """SELECT l.id, l.locataire_id, l.loyer_mensuel AS monthly_rent, l.charges_mensuelles AS monthly_charges,
                   l.jour_paiement AS payment_day, l.date_debut AS start_date, l.date_fin AS end_date,
                   p.nom AS property_name, p.type_bien AS property_type, p.adresse AS address,
                   t.prenom AS first_name, t.nom AS last_name, t.email, t.telephone AS phone,
@@ -302,7 +311,7 @@ def leases_for_month(month: date) -> pd.DataFrame:
 
 def active_leases() -> pd.DataFrame:
     return query(
-        """SELECT l.id, l.date_debut AS start_date, l.date_signature, l.date_fin AS end_date,
+        """SELECT l.id, l.locataire_id, l.date_debut AS start_date, l.date_signature, l.date_fin AS end_date,
                   l.loyer_mensuel AS monthly_rent, l.charges_mensuelles AS monthly_charges,
                   l.mode_charges, l.jour_paiement AS payment_day, l.periodicite_paiement, l.terme_paiement,
                   l.depot_garantie AS deposit, l.premiere_echeance, l.periode_premiere_echeance, l.conditions_particulieres,
@@ -439,6 +448,19 @@ def archiver_bail_final(bail_id: int, version_juridique: str, mode: str, hash_co
         """INSERT INTO archives_baux (bail_id,version_juridique,mode_generation,hash_contenu,pdf,rapport_controle)
            VALUES (:bail_id,:version,:mode,:hash,:pdf,:report)""",
         {"bail_id": bail_id, "version": version_juridique, "mode": mode, "hash": hash_contenu, "pdf": pdf, "report": str(rapport)},
+    )
+
+
+def enregistrer_document_locatif(bail_id: int, locataire_id: int, type_document: str,
+                                 nom_fichier: str, chemin_fichier: str, mime_type: str, taille_octets: int) -> None:
+    """Mémorise le classement d'un document locatif conservé sur le disque local."""
+    execute(
+        """INSERT INTO documents_locatifs (bail_id,locataire_id,type_document,nom_fichier,chemin_fichier,mime_type,taille_octets)
+           VALUES (:bail_id,:locataire_id,:type_document,:nom_fichier,:chemin_fichier,:mime_type,:taille_octets)
+           ON DUPLICATE KEY UPDATE chemin_fichier=VALUES(chemin_fichier),mime_type=VALUES(mime_type),taille_octets=VALUES(taille_octets)""",
+        {"bail_id": bail_id, "locataire_id": locataire_id, "type_document": type_document,
+         "nom_fichier": nom_fichier, "chemin_fichier": chemin_fichier, "mime_type": mime_type,
+         "taille_octets": taille_octets},
     )
 
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import re
 from datetime import date
+from pathlib import Path
 
 import pandas as pd
 import streamlit as st
@@ -10,9 +11,10 @@ import streamlit as st
 from metier.database import (
     active_leases, diagnostic_dpe, execute, execute_insert_id, first_day, historique_baux, initialise_database, leases_for_month,
     appliquer_revision_loyer, enregistrer_revision_loyer, historique_revisions_loyer, indices_irl,
-    annexes_du_bail, archiver_bail_final, dernier_indice_irl, marquer_lettre_preparee, organisation, property_options, query, sauvegarder_annexe_bail, sauvegarder_diagnostic_dpe, sauvegarder_organisation, scalar, terminer_bail, tenant_options,
+    annexes_du_bail, archiver_bail_final, dernier_indice_irl, marquer_lettre_preparee, organisation, property_options, query, sauvegarder_annexe_bail, sauvegarder_diagnostic_dpe, sauvegarder_organisation, scalar, terminer_bail, tenant_options, enregistrer_document_locatif,
 )
 from metier.bail import AnnexData, calculer_premiere_echeance_prorata, generate_lease_document
+from metier.documents import sauvegarder_document_locatif
 from metier.quittances import make_receipt, make_revision_letter
 from metier.rapprochement import identifiant_transaction, lire_operations_positives, normalise, proposition_bail
 from metier.revision_loyer import ZONES_IRL, calculer_loyer_revise, en_date, verifier_revision
@@ -33,6 +35,16 @@ def texte_ou_vide(value) -> str:
 def nombre_ou_zero(value) -> float:
     """Transforme une valeur numérique absente de MariaDB en zéro pour Streamlit."""
     return 0.0 if pd.isna(value) else float(value)
+
+
+def classer_document_locatif(bail_id: int, locataire_id: int, prenom: str, nom: str,
+                             categorie: str, nom_fichier: str, contenu: bytes,
+                             mime_type: str = "application/pdf") -> str:
+    """Classe un document par locataire et en conserve la référence en base."""
+    chemin = sauvegarder_document_locatif(locataire_id, prenom, nom, categorie, nom_fichier, contenu)
+    relatif = str(chemin.relative_to(Path(__file__).resolve().parent))
+    enregistrer_document_locatif(bail_id, locataire_id, categorie, nom_fichier, relatif, mime_type, len(contenu))
+    return relatif
 
 
 def month_label(value: date) -> str:
@@ -546,6 +558,11 @@ def leases() -> None:
                     st.caption(f"Contrôle PDF : {report.get('pages', 0)} page(s), version {template.identifier}, hash {report.get('hash', '')[:12]}…")
                 if pdf:
                     filename = re.sub(r"[^a-zA-Z0-9_-]", "_", str(bail_document.property_name))
+                    document_filename = f"bail_{filename}_{mode}.pdf"
+                    classer_document_locatif(
+                        int(document_bail), int(bail_document.locataire_id), bail_document.first_name,
+                        bail_document.last_name, "baux", document_filename, pdf,
+                    )
                     st.download_button(f"Télécharger le bail {mode_label.lower()} PDF", data=pdf, file_name=f"bail_{filename}_{mode}.pdf", mime="application/pdf", type="primary")
                     if mode == "final" and st.button("Archiver définitivement ce bail"):
                         archiver_bail_final(int(document_bail), template.identifier, mode, report["hash"], pdf, report)
@@ -577,6 +594,7 @@ def leases() -> None:
                 end_date = st.date_input("Date effective de libération des lieux", value=date.today())
                 end_reason = st.selectbox("Motif de fin", ["Congé du locataire", "Congé du bailleur", "Accord amiable", "Fin de bail", "Autre"])
                 end_notes = st.text_area("Observations de fin de bail", placeholder="Ex. état des lieux de sortie et remise des clés à prévoir.")
+                notice_file = st.file_uploader("Lettre de préavis", type=["pdf", "png", "jpg", "jpeg"], key=f"notice_file_{target}")
                 confirmation = st.checkbox("Je confirme la clôture du bail à cette date.")
                 if st.form_submit_button("Terminer le bail", type="primary"):
                     if end_date < selected_lease.start_date:
@@ -585,6 +603,14 @@ def leases() -> None:
                         st.warning("Cochez la confirmation avant de terminer le bail.")
                     else:
                         terminer_bail(int(target), end_date, notice_received, notice_method, notice_author, notice_end, end_reason, end_notes)
+                        if notice_file is not None:
+                            extension = Path(notice_file.name).suffix.lower()
+                            document_filename = f"preavis_{notice_received.strftime('%Y-%m-%d')}_{Path(notice_file.name).stem}{extension}"
+                            classer_document_locatif(
+                                int(target), int(selected_lease.locataire_id), selected_lease.first_name,
+                                selected_lease.last_name, "preavis", document_filename, notice_file.getvalue(),
+                                notice_file.type or "application/octet-stream",
+                            )
                         st.success("Préavis enregistré et bail terminé. Le dernier loyer révisé est conservé comme loyer de base du bien.")
                         st.rerun()
 
@@ -689,7 +715,10 @@ def rent_revisions() -> None:
                 st.warning("Renseignez d'abord les coordonnées de la SCI dans « Paramètres SCI » pour éditer la lettre.")
             else:
                 pdf = make_revision_letter(revision, revision, details_sci)
-                st.download_button("Télécharger la lettre de révision PDF", data=pdf, file_name=f"revision_loyer_{revision_id}.pdf", mime="application/pdf", type="primary")
+                bail_info = query("SELECT locataire_id FROM baux WHERE id=:id", {"id": int(revision.bail_id)}).iloc[0]
+                document_filename = f"revision_loyer_{revision_id}.pdf"
+                classer_document_locatif(int(revision.bail_id), int(bail_info.locataire_id), revision.first_name, revision.last_name, "revisions_loyer", document_filename, pdf)
+                st.download_button("Télécharger la lettre de révision PDF", data=pdf, file_name=document_filename, mime="application/pdf", type="primary")
             c1, c2 = st.columns(2)
             if revision.statut == "Brouillon" and c1.button("Marquer la lettre comme préparée"):
                 marquer_lettre_preparee(int(revision_id))
@@ -816,9 +845,11 @@ def receipts() -> None:
         return
     pdf = make_receipt(lease, month, float(lease.paid_amount), details_sci)
     filename = re.sub(r"[^a-zA-Z0-9_-]", "_", str(lease.property_name))
+    document_filename = f"quittance_{filename}_{month.strftime('%Y_%m')}.pdf"
+    classer_document_locatif(int(lease.id), int(lease.locataire_id), lease.first_name, lease.last_name, "quittances", document_filename, pdf)
     st.download_button(
         "Télécharger la quittance PDF", data=pdf,
-        file_name=f"quittance_{filename}_{month.strftime('%Y_%m')}.pdf",
+        file_name=document_filename,
         mime="application/pdf", type="primary",
     )
 

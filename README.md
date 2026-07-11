@@ -7,6 +7,7 @@ Application Streamlit en français pour piloter un parc locatif : appartements n
 - Tableau de bord mensuel : montants dus, encaissés et restants, avec statut par appartement.
 - Gestion complète des biens (numéro de voie, voie, étage et loyer de base), locataires et baux, avec historique conservé. L'adresse libre est facultative lorsque le numéro et la voie sont renseignés.
 - Gestion des locations par onglets : récapitulatif, création, préparation du préavis et fin de bail, puis historique filtrable par logement ou locataire.
+- Les baux, quittances, lettres de révision et préavis téléversés sont classés localement par locataire dans `data/documents/locataires/`.
 - Enregistrement manuel des règlements locataires, CAF ou autres.
 - Import de relevés bancaires CSV, proposition de rapprochement, validation manuelle et détection de doublons.
 - Quittances PDF proposées seulement pour les mois réglés intégralement.
