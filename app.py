@@ -8,9 +8,9 @@ import pandas as pd
 import streamlit as st
 
 from metier.database import (
-    active_leases, diagnostic_dpe, execute, execute_insert_id, first_day, initialise_database, leases_for_month,
+    active_leases, diagnostic_dpe, execute, execute_insert_id, first_day, historique_baux, initialise_database, leases_for_month,
     appliquer_revision_loyer, enregistrer_revision_loyer, historique_revisions_loyer, indices_irl,
-    annexes_du_bail, archiver_bail_final, dernier_indice_irl, marquer_lettre_preparee, organisation, property_options, query, sauvegarder_annexe_bail, sauvegarder_diagnostic_dpe, sauvegarder_organisation, scalar, tenant_options,
+    annexes_du_bail, archiver_bail_final, dernier_indice_irl, marquer_lettre_preparee, organisation, property_options, query, sauvegarder_annexe_bail, sauvegarder_diagnostic_dpe, sauvegarder_organisation, scalar, terminer_bail, tenant_options,
 )
 from metier.bail import AnnexData, calculer_premiere_echeance_prorata, generate_lease_document
 from metier.quittances import make_receipt, make_revision_letter
@@ -404,161 +404,214 @@ def leases() -> None:
     properties_df = property_options(active_only=True)
     tenants_df = tenant_options(active_only=True)
     current = active_leases()
+    all_leases = historique_baux()
 
-    st.subheader("Locations actives")
-    if current.empty:
-        st.info("Aucun bail actif.")
-    else:
-        display = current.rename(columns={
-            "property_name": "Bien", "first_name": "Prénom", "last_name": "Nom",
-            "start_date": "Début", "monthly_rent": "Loyer", "monthly_charges": "Charges", "due_amount": "Total dû",
-        })
-        st.dataframe(display[["Bien", "Prénom", "Nom", "Début", "Loyer", "Charges", "Total dû", "payment_day"]],
-                     hide_index=True, width="stretch")
+    summary_tab, create_tab, end_tab, history_tab = st.tabs(["Récapitulatif", "Créer une location", "Terminer un bail", "Historique"])
 
-    st.subheader("Créer une location")
-    if properties_df.empty or tenants_df.empty:
-        st.info("Créez au minimum un bien et un locataire avant d'établir un bail.")
-        return
+    with summary_tab:
+        st.subheader("État de toutes les locations")
+        if all_leases.empty:
+            st.info("Aucun bail enregistré.")
+        else:
+            display = all_leases.assign(
+                Locataire=(all_leases.first_name.fillna("") + " " + all_leases.last_name.fillna("")).str.strip(),
+                Statut=all_leases.active.map({True: "Actif", False: "Terminé"}),
+            ).rename(columns={
+                "property_name": "Bien", "start_date": "Début", "end_date": "Fin",
+                "monthly_rent": "Loyer", "monthly_charges": "Charges", "notice_received_date": "Préavis reçu",
+            })
+            st.dataframe(display[["Statut", "Bien", "Locataire", "Début", "Fin", "Loyer", "Charges", "Préavis reçu"]], hide_index=True, width="stretch")
 
-    property_labels = {int(row.id): f"{row['name']} — {row['address']} ({row['property_type']})" for _, row in properties_df.iterrows()}
-    tenant_labels = {int(row.id): f"{row.first_name} {row.last_name}" for _, row in tenants_df.iterrows()}
-    property_id = st.selectbox("Bien à louer *", list(property_labels), format_func=property_labels.get)
-    selected_property = properties_df[properties_df.id == property_id].iloc[0]
-    default_rent = nombre_ou_zero(selected_property["base_rent"])
-    st.caption(f"Loyer de base enregistré pour ce bien : {euro(default_rent) if default_rent else 'non renseigné'}")
-    with st.form("lease_create", clear_on_submit=True):
-        tenant_id = st.selectbox("Locataire *", list(tenant_labels), format_func=tenant_labels.get)
-        c3, c4 = st.columns(2)
-        start_date = c3.date_input("Début du bail *", value=date.today())
-        end_date = c4.date_input("Fin du bail (optionnelle)", value=None)
-        c5, c6, c7 = st.columns(3)
-        monthly_rent = c5.number_input("Loyer hors charges (€) *", min_value=0.0, value=default_rent, step=10.0, key=f"monthly_rent_{property_id}")
-        monthly_charges = c6.number_input("Charges mensuelles (€)", min_value=0.0, step=10.0)
-        payment_day = c7.number_input("Jour habituel de paiement", min_value=1, max_value=28, value=5)
-        c12, c13, c14 = st.columns(3)
-        charges_mode = c12.selectbox("Mode de charges", ["Provision avec régularisation annuelle", "Forfait de charges"])
-        periodicity = c13.selectbox("Périodicité", ["Mensuelle"])
-        payment_term = c14.selectbox("Terme de paiement", ["À échoir", "À terme échu"])
-        deposit = st.number_input("Dépôt de garantie (€)", min_value=0.0, value=monthly_rent, step=10.0, key=f"deposit_{property_id}", help="Prérempli avec un mois de loyer hors charges ; ajustable si nécessaire.")
-        c15, c16 = st.columns(2)
-        signature_date = c15.date_input("Date de signature", value=date.today())
-        first_payment = c16.number_input("Première échéance (€)", min_value=0.0, value=calculer_premiere_echeance_prorata(start_date, monthly_rent, monthly_charges), step=10.0, help="Prérempli au prorata des jours d'occupation du mois de prise d'effet.")
-        first_period = st.text_input("Période de la première échéance", value=start_date.strftime("%B %Y"))
-        prorata_auto = st.checkbox("Calculer automatiquement la première échéance au prorata", value=True)
-        caf_reference = st.text_input("Référence CAF (facultative)")
-        st.caption("Une clause de révision annuelle selon l'IRL INSEE sera systématiquement intégrée au bail.")
-        c8, c9 = st.columns(2)
-        revision_date = c8.date_input("Date annuelle de révision", value=date.today())
-        zone_irl = c9.selectbox("Zone IRL", ["Métropole", "Corse", "Outre-mer"])
-        renewal_date = st.date_input("Date du dernier renouvellement / de la dernière reconduction", value=start_date)
-        notes = st.text_area("Notes du bail")
-        if st.form_submit_button("Créer le bail", type="primary"):
-            overlap = scalar("SELECT COUNT(*) FROM baux WHERE bien_id=:property_id AND actif=TRUE",
-                             {"property_id": property_id})
-            if monthly_rent <= 0:
-                st.warning("Le loyer doit être supérieur à zéro.")
-            elif overlap:
-                st.warning("Ce bien a déjà une location active. Clôturez-la avant d'en créer une autre.")
-            else:
-                irl = dernier_indice_irl(zone_irl)
-                execute(
-                    """INSERT INTO baux (bien_id,locataire_id,date_debut,date_signature,date_fin,loyer_mensuel,charges_mensuelles,mode_charges,
-                       jour_paiement,periodicite_paiement,terme_paiement,depot_garantie,premiere_echeance,periode_premiere_echeance,reference_caf,clause_revision_loyer,date_revision_loyer,date_dernier_renouvellement,zone_irl,indice_irl_reference,periode_irl_reference,notes)
-                       VALUES (:property_id,:tenant_id,:start_date,:signature,:end_date,:monthly_rent,:monthly_charges,:charges_mode,
-                       :payment_day,:periodicity,:payment_term,:deposit,:first_payment,:first_period,:caf_reference,TRUE,:revision_date,:renewal_date,:zone_irl,:irl_value,:irl_period,:notes)""",
-                    {"property_id": property_id, "tenant_id": tenant_id, "start_date": start_date,
-                     "end_date": end_date, "monthly_rent": monthly_rent, "monthly_charges": monthly_charges,
-                     "signature": signature_date, "charges_mode": charges_mode, "payment_day": payment_day, "periodicity": periodicity, "payment_term": payment_term,
-                     "deposit": deposit, "first_payment": calculer_premiere_echeance_prorata(start_date, monthly_rent, monthly_charges) if prorata_auto else first_payment, "first_period": first_period, "caf_reference": caf_reference,
-                     "revision_date": revision_date, "renewal_date": renewal_date, "zone_irl": zone_irl,
-                     "irl_value": float(irl["valeur"]) if irl else None,
-                     "irl_period": f"T{irl['trimestre']} {irl['annee']}" if irl else None, "notes": notes},
+
+    with create_tab:
+        st.subheader("Créer une location")
+        if properties_df.empty or tenants_df.empty:
+            st.info("Créez au minimum un bien et un locataire avant d'établir un bail.")
+            return
+
+        property_labels = {int(row.id): f"{row['name']} — {row['address']} ({row['property_type']})" for _, row in properties_df.iterrows()}
+        tenant_labels = {int(row.id): f"{row.first_name} {row.last_name}" for _, row in tenants_df.iterrows()}
+        property_id = st.selectbox("Bien à louer *", list(property_labels), format_func=property_labels.get)
+        selected_property = properties_df[properties_df.id == property_id].iloc[0]
+        default_rent = nombre_ou_zero(selected_property["base_rent"])
+        st.caption(f"Loyer de base enregistré pour ce bien : {euro(default_rent) if default_rent else 'non renseigné'}")
+        with st.form("lease_create", clear_on_submit=True):
+            tenant_id = st.selectbox("Locataire *", list(tenant_labels), format_func=tenant_labels.get)
+            c3, c4 = st.columns(2)
+            start_date = c3.date_input("Début du bail *", value=date.today())
+            end_date = c4.date_input("Fin du bail (optionnelle)", value=None)
+            c5, c6, c7 = st.columns(3)
+            monthly_rent = c5.number_input("Loyer hors charges (€) *", min_value=0.0, value=default_rent, step=10.0, key=f"monthly_rent_{property_id}")
+            monthly_charges = c6.number_input("Charges mensuelles (€)", min_value=0.0, step=10.0)
+            payment_day = c7.number_input("Jour habituel de paiement", min_value=1, max_value=28, value=5)
+            c12, c13, c14 = st.columns(3)
+            charges_mode = c12.selectbox("Mode de charges", ["Provision avec régularisation annuelle", "Forfait de charges"])
+            periodicity = c13.selectbox("Périodicité", ["Mensuelle"])
+            payment_term = c14.selectbox("Terme de paiement", ["À échoir", "À terme échu"])
+            deposit = st.number_input("Dépôt de garantie (€)", min_value=0.0, value=monthly_rent, step=10.0, key=f"deposit_{property_id}", help="Prérempli avec un mois de loyer hors charges ; ajustable si nécessaire.")
+            c15, c16 = st.columns(2)
+            signature_date = c15.date_input("Date de signature", value=date.today())
+            first_payment = c16.number_input("Première échéance (€)", min_value=0.0, value=calculer_premiere_echeance_prorata(start_date, monthly_rent, monthly_charges), step=10.0, help="Prérempli au prorata des jours d'occupation du mois de prise d'effet.")
+            first_period = st.text_input("Période de la première échéance", value=start_date.strftime("%B %Y"))
+            prorata_auto = st.checkbox("Calculer automatiquement la première échéance au prorata", value=True)
+            caf_reference = st.text_input("Référence CAF (facultative)")
+            st.caption("Une clause de révision annuelle selon l'IRL INSEE sera systématiquement intégrée au bail.")
+            c8, c9 = st.columns(2)
+            revision_date = c8.date_input("Date annuelle de révision", value=date.today())
+            zone_irl = c9.selectbox("Zone IRL", ["Métropole", "Corse", "Outre-mer"])
+            renewal_date = st.date_input("Date du dernier renouvellement / de la dernière reconduction", value=start_date)
+            notes = st.text_area("Notes du bail")
+            if st.form_submit_button("Créer le bail", type="primary"):
+                overlap = scalar("SELECT COUNT(*) FROM baux WHERE bien_id=:property_id AND actif=TRUE",
+                                 {"property_id": property_id})
+                if monthly_rent <= 0:
+                    st.warning("Le loyer doit être supérieur à zéro.")
+                elif overlap:
+                    st.warning("Ce bien a déjà une location active. Clôturez-la avant d'en créer une autre.")
+                else:
+                    irl = dernier_indice_irl(zone_irl)
+                    execute(
+                        """INSERT INTO baux (bien_id,locataire_id,date_debut,date_signature,date_fin,loyer_mensuel,charges_mensuelles,mode_charges,
+                           jour_paiement,periodicite_paiement,terme_paiement,depot_garantie,premiere_echeance,periode_premiere_echeance,reference_caf,clause_revision_loyer,date_revision_loyer,date_dernier_renouvellement,zone_irl,indice_irl_reference,periode_irl_reference,notes)
+                           VALUES (:property_id,:tenant_id,:start_date,:signature,:end_date,:monthly_rent,:monthly_charges,:charges_mode,
+                           :payment_day,:periodicity,:payment_term,:deposit,:first_payment,:first_period,:caf_reference,TRUE,:revision_date,:renewal_date,:zone_irl,:irl_value,:irl_period,:notes)""",
+                        {"property_id": property_id, "tenant_id": tenant_id, "start_date": start_date,
+                         "end_date": end_date, "monthly_rent": monthly_rent, "monthly_charges": monthly_charges,
+                         "signature": signature_date, "charges_mode": charges_mode, "payment_day": payment_day, "periodicity": periodicity, "payment_term": payment_term,
+                         "deposit": deposit, "first_payment": calculer_premiere_echeance_prorata(start_date, monthly_rent, monthly_charges) if prorata_auto else first_payment, "first_period": first_period, "caf_reference": caf_reference,
+                         "revision_date": revision_date, "renewal_date": renewal_date, "zone_irl": zone_irl,
+                         "irl_value": float(irl["valeur"]) if irl else None,
+                         "irl_period": f"T{irl['trimestre']} {irl['annee']}" if irl else None, "notes": notes},
+                    )
+                    st.success("Bail créé.")
+                    st.rerun()
+
+
+        if not current.empty:
+                st.divider()
+                st.subheader("Éditer le document du bail")
+                document_bail = st.selectbox(
+                    "Bail à éditer", current.id.tolist(),
+                    format_func=lambda value: (
+                        f"{current.loc[current.id == value, 'property_name'].iloc[0]} — "
+                        f"{current.loc[current.id == value, 'address'].iloc[0]} — "
+                        f"{current.loc[current.id == value, 'first_name'].iloc[0]} {current.loc[current.id == value, 'last_name'].iloc[0]}"
+                    ), key="lease_document",
                 )
-                st.success("Bail créé.")
-                st.rerun()
+                bail_document = current[current.id == document_bail].iloc[0]
+                irl_actuel = dernier_indice_irl(bail_document.zone_irl)
+                st.caption(
+                    f"Référence IRL enregistrée : {bail_document.periode_irl_reference or 'non renseignée'} "
+                    f"({euro(bail_document.indice_irl_reference) if not pd.isna(bail_document.indice_irl_reference) else 'non renseignée'})."
+                )
+                if irl_actuel is not None and st.button("Mettre à jour avec le dernier IRL enregistré"):
+                    execute("UPDATE baux SET indice_irl_reference=:value,periode_irl_reference=:period WHERE id=:id", {
+                        "id": int(document_bail), "value": float(irl_actuel["valeur"]),
+                        "period": f"T{irl_actuel['trimestre']} {irl_actuel['annee']}",
+                    })
+                    st.success("Référence IRL mise à jour.")
+                    st.rerun()
+                details_sci = organisation()
+                annexe_types = ["notice d'information", "état des lieux d'entrée", "dossier de diagnostic technique", "attestation d'assurance", "DPE", "règlement de copropriété", "ERP", "plomb", "électricité", "gaz", "diagnostic bruit", "grille de vétusté", "acte de cautionnement"]
+                existing_annexes = annexes_du_bail(int(document_bail))
+                with st.expander("Annexes du bail"):
+                    with st.form("lease_annexes"):
+                        annex_values = {}
+                        for annex_type in annexe_types:
+                            current_annex = existing_annexes[existing_annexes.type_annexe == annex_type]
+                            status = current_annex.statut.iloc[0] if not current_annex.empty else "manquante"
+                            expiration = current_annex.date_expiration.iloc[0] if not current_annex.empty else None
+                            c1, c2, c3 = st.columns([2.2, 1.5, 2])
+                            c1.write(annex_type)
+                            annex_values[annex_type] = (
+                                c2.selectbox("Statut", ["requise", "non applicable", "présente", "manquante", "expirée"], index=["requise", "non applicable", "présente", "manquante", "expirée"].index(status), key=f"annex_status_{document_bail}_{annex_type}"),
+                                c3.date_input("Expiration", value=expiration, key=f"annex_exp_{document_bail}_{annex_type}", label_visibility="collapsed"),
+                            )
+                        if st.form_submit_button("Enregistrer les annexes"):
+                            for annex_type, (status, expiration) in annex_values.items():
+                                sauvegarder_annexe_bail(int(document_bail), annex_type, status, expiration)
+                            st.success("Annexes enregistrées.")
+                            st.rerun()
 
-    if not current.empty:
-        with st.expander("Clôturer une location"):
+                mode_label = st.radio("Mode de génération", ["Brouillon", "Final"], horizontal=True)
+                mode = "brouillon" if mode_label == "Brouillon" else "final"
+                db_annexes = annexes_du_bail(int(document_bail))
+                annexes = [AnnexData(row.type_annexe, row.statut, row.date_expiration, row.nom_fichier or "") for _, row in db_annexes.iterrows()]
+                pdf, validation, report, template = generate_lease_document(bail_document, details_sci, annexes, mode)
+                for warning in validation.warnings:
+                    st.warning(warning)
+                for error in validation.errors:
+                    st.error(error)
+                if report:
+                    st.caption(f"Contrôle PDF : {report.get('pages', 0)} page(s), version {template.identifier}, hash {report.get('hash', '')[:12]}…")
+                if pdf:
+                    filename = re.sub(r"[^a-zA-Z0-9_-]", "_", str(bail_document.property_name))
+                    st.download_button(f"Télécharger le bail {mode_label.lower()} PDF", data=pdf, file_name=f"bail_{filename}_{mode}.pdf", mime="application/pdf", type="primary")
+                    if mode == "final" and st.button("Archiver définitivement ce bail"):
+                        archiver_bail_final(int(document_bail), template.identifier, mode, report["hash"], pdf, report)
+                        st.success("Bail final archivé avec son hash et sa version juridique.")
+
+
+    with end_tab:
+        st.subheader("Préparer et terminer un bail")
+        if current.empty:
+            st.info("Aucun bail actif à terminer.")
+        else:
             target = st.selectbox(
-                "Bail", current.id.tolist(),
+                "Bail à terminer", current.id.tolist(),
                 format_func=lambda value: (
                     f"{current.loc[current.id == value, 'property_name'].iloc[0]} — "
                     f"{current.loc[current.id == value, 'first_name'].iloc[0]} "
                     f"{current.loc[current.id == value, 'last_name'].iloc[0]}"
-                ),
+                ), key="lease_to_end",
             )
-            closing_date = st.date_input("Date de fin", value=date.today())
-            if st.button("Clôturer le bail"):
-                execute("UPDATE baux SET actif=FALSE,date_fin=:end_date WHERE id=:id",
-                        {"end_date": closing_date, "id": int(target)})
-                execute("""UPDATE biens b JOIN baux ba ON ba.bien_id=b.id
-                           SET b.loyer_base=ba.loyer_mensuel WHERE ba.id=:id""", {"id": int(target)})
-                st.success("Bail clôturé.")
-                st.rerun()
+            selected_lease = current[current.id == target].iloc[0]
+            with st.form("lease_end"):
+                st.caption(f"Bail commencé le {selected_lease.start_date.strftime('%d/%m/%Y')}.")
+                c1, c2 = st.columns(2)
+                notice_received = c1.date_input("Réception du préavis", value=date.today())
+                notice_method = c2.selectbox("Mode de réception", ["Lettre recommandée avec AR", "Remise en main propre contre récépissé", "Commissaire de justice", "Accord écrit", "Autre"])
+                c3, c4 = st.columns(2)
+                notice_author = c3.selectbox("Auteur du préavis", ["Locataire", "Bailleur", "Accord amiable", "Autre"])
+                notice_end = c4.date_input("Fin théorique du préavis", value=date.today())
+                end_date = st.date_input("Date effective de libération des lieux", value=date.today())
+                end_reason = st.selectbox("Motif de fin", ["Congé du locataire", "Congé du bailleur", "Accord amiable", "Fin de bail", "Autre"])
+                end_notes = st.text_area("Observations de fin de bail", placeholder="Ex. état des lieux de sortie et remise des clés à prévoir.")
+                confirmation = st.checkbox("Je confirme la clôture du bail à cette date.")
+                if st.form_submit_button("Terminer le bail", type="primary"):
+                    if end_date < selected_lease.start_date:
+                        st.warning("La date de fin ne peut pas précéder le début du bail.")
+                    elif not confirmation:
+                        st.warning("Cochez la confirmation avant de terminer le bail.")
+                    else:
+                        terminer_bail(int(target), end_date, notice_received, notice_method, notice_author, notice_end, end_reason, end_notes)
+                        st.success("Préavis enregistré et bail terminé. Le dernier loyer révisé est conservé comme loyer de base du bien.")
+                        st.rerun()
 
-        st.divider()
-        st.subheader("Éditer le document du bail")
-        document_bail = st.selectbox(
-            "Bail à éditer", current.id.tolist(),
-            format_func=lambda value: (
-                f"{current.loc[current.id == value, 'property_name'].iloc[0]} — "
-                f"{current.loc[current.id == value, 'address'].iloc[0]} — "
-                f"{current.loc[current.id == value, 'first_name'].iloc[0]} {current.loc[current.id == value, 'last_name'].iloc[0]}"
-            ), key="lease_document",
-        )
-        bail_document = current[current.id == document_bail].iloc[0]
-        irl_actuel = dernier_indice_irl(bail_document.zone_irl)
-        st.caption(
-            f"Référence IRL enregistrée : {bail_document.periode_irl_reference or 'non renseignée'} "
-            f"({euro(bail_document.indice_irl_reference) if not pd.isna(bail_document.indice_irl_reference) else 'non renseignée'})."
-        )
-        if irl_actuel is not None and st.button("Mettre à jour avec le dernier IRL enregistré"):
-            execute("UPDATE baux SET indice_irl_reference=:value,periode_irl_reference=:period WHERE id=:id", {
-                "id": int(document_bail), "value": float(irl_actuel["valeur"]),
-                "period": f"T{irl_actuel['trimestre']} {irl_actuel['annee']}",
+    with history_tab:
+        st.subheader("Historique des locations")
+        history = historique_baux()
+        if history.empty:
+            st.info("Aucun bail enregistré.")
+        else:
+            c1, c2 = st.columns(2)
+            property_filter = c1.selectbox("Rechercher par logement", ["Tous"] + sorted(history.property_name.dropna().unique().tolist()), key="lease_history_property")
+            tenant_values = (history.first_name.fillna("") + " " + history.last_name.fillna("")).str.strip()
+            tenant_filter = c2.selectbox("Rechercher par locataire", ["Tous"] + sorted(tenant_values.unique().tolist()), key="lease_history_tenant")
+            filtered = history.copy()
+            if property_filter != "Tous":
+                filtered = filtered[filtered.property_name == property_filter]
+            if tenant_filter != "Tous":
+                filtered = filtered[(filtered.first_name.fillna("") + " " + filtered.last_name.fillna("")).str.strip() == tenant_filter]
+            display = filtered.assign(
+                Locataire=(filtered.first_name.fillna("") + " " + filtered.last_name.fillna("")).str.strip(),
+                Statut=filtered.active.map({True: "Actif", False: "Terminé"}),
+            ).rename(columns={
+                "property_name": "Logement", "address": "Adresse", "start_date": "Début", "end_date": "Fin effective",
+                "monthly_rent": "Loyer", "monthly_charges": "Charges", "notice_received_date": "Préavis reçu",
+                "notice_end_date": "Fin théorique préavis", "notice_author": "Auteur préavis", "end_reason": "Motif de fin",
             })
-            st.success("Référence IRL mise à jour.")
-            st.rerun()
-        details_sci = organisation()
-        annexe_types = ["notice d'information", "état des lieux d'entrée", "dossier de diagnostic technique", "attestation d'assurance", "DPE", "règlement de copropriété", "ERP", "plomb", "électricité", "gaz", "diagnostic bruit", "grille de vétusté", "acte de cautionnement"]
-        existing_annexes = annexes_du_bail(int(document_bail))
-        with st.expander("Annexes du bail"):
-            with st.form("lease_annexes"):
-                annex_values = {}
-                for annex_type in annexe_types:
-                    current_annex = existing_annexes[existing_annexes.type_annexe == annex_type]
-                    status = current_annex.statut.iloc[0] if not current_annex.empty else "manquante"
-                    expiration = current_annex.date_expiration.iloc[0] if not current_annex.empty else None
-                    c1, c2, c3 = st.columns([2.2, 1.5, 2])
-                    c1.write(annex_type)
-                    annex_values[annex_type] = (
-                        c2.selectbox("Statut", ["requise", "non applicable", "présente", "manquante", "expirée"], index=["requise", "non applicable", "présente", "manquante", "expirée"].index(status), key=f"annex_status_{document_bail}_{annex_type}"),
-                        c3.date_input("Expiration", value=expiration, key=f"annex_exp_{document_bail}_{annex_type}", label_visibility="collapsed"),
-                    )
-                if st.form_submit_button("Enregistrer les annexes"):
-                    for annex_type, (status, expiration) in annex_values.items():
-                        sauvegarder_annexe_bail(int(document_bail), annex_type, status, expiration)
-                    st.success("Annexes enregistrées.")
-                    st.rerun()
-
-        mode_label = st.radio("Mode de génération", ["Brouillon", "Final"], horizontal=True)
-        mode = "brouillon" if mode_label == "Brouillon" else "final"
-        db_annexes = annexes_du_bail(int(document_bail))
-        annexes = [AnnexData(row.type_annexe, row.statut, row.date_expiration, row.nom_fichier or "") for _, row in db_annexes.iterrows()]
-        pdf, validation, report, template = generate_lease_document(bail_document, details_sci, annexes, mode)
-        for warning in validation.warnings:
-            st.warning(warning)
-        for error in validation.errors:
-            st.error(error)
-        if report:
-            st.caption(f"Contrôle PDF : {report.get('pages', 0)} page(s), version {template.identifier}, hash {report.get('hash', '')[:12]}…")
-        if pdf:
-            filename = re.sub(r"[^a-zA-Z0-9_-]", "_", str(bail_document.property_name))
-            st.download_button(f"Télécharger le bail {mode_label.lower()} PDF", data=pdf, file_name=f"bail_{filename}_{mode}.pdf", mime="application/pdf", type="primary")
-            if mode == "final" and st.button("Archiver définitivement ce bail"):
-                archiver_bail_final(int(document_bail), template.identifier, mode, report["hash"], pdf, report)
-                st.success("Bail final archivé avec son hash et sa version juridique.")
+            st.dataframe(display[["Statut", "Logement", "Adresse", "Locataire", "Début", "Fin effective", "Loyer", "Charges", "Préavis reçu", "Fin théorique préavis", "Auteur préavis", "Motif de fin"]], hide_index=True, width="stretch")
 
 
 def rent_revisions() -> None:

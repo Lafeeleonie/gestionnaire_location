@@ -97,6 +97,12 @@ def _migrer_noms_anglophones(conn) -> None:
         ("baux", "zone_irl", "VARCHAR(20) NOT NULL DEFAULT 'Métropole' AFTER date_revision_loyer"),
         ("baux", "indice_irl_reference", "DECIMAL(8,2) NULL AFTER zone_irl"),
         ("baux", "periode_irl_reference", "VARCHAR(20) NULL AFTER indice_irl_reference"),
+        ("baux", "date_reception_preavis", "DATE NULL AFTER date_fin"),
+        ("baux", "mode_reception_preavis", "VARCHAR(80) NULL AFTER date_reception_preavis"),
+        ("baux", "auteur_preavis", "VARCHAR(80) NULL AFTER mode_reception_preavis"),
+        ("baux", "date_fin_preavis", "DATE NULL AFTER auteur_preavis"),
+        ("baux", "motif_fin", "VARCHAR(150) NULL AFTER date_fin_preavis"),
+        ("baux", "notes_fin", "TEXT NULL AFTER motif_fin"),
         ("revisions_loyer", "periode_indice_ancien", "VARCHAR(20) NULL AFTER indice_ancien"),
         ("revisions_loyer", "periode_indice_nouveau", "VARCHAR(20) NULL AFTER indice_nouveau"),
     ]
@@ -141,6 +147,8 @@ def initialise_database() -> None:
             id INT AUTO_INCREMENT PRIMARY KEY,
             bien_id INT NOT NULL, locataire_id INT NOT NULL,
             date_debut DATE NOT NULL, date_signature DATE NULL, date_fin DATE NULL,
+            date_reception_preavis DATE NULL, mode_reception_preavis VARCHAR(80), auteur_preavis VARCHAR(80),
+            date_fin_preavis DATE NULL, motif_fin VARCHAR(150), notes_fin TEXT,
             loyer_mensuel DECIMAL(10,2) NOT NULL,
             charges_mensuelles DECIMAL(10,2) NOT NULL DEFAULT 0, mode_charges VARCHAR(80),
             jour_paiement TINYINT NOT NULL DEFAULT 5, periodicite_paiement VARCHAR(40), terme_paiement VARCHAR(40),
@@ -311,6 +319,39 @@ def active_leases() -> pd.DataFrame:
            FROM baux l JOIN biens p ON p.id=l.bien_id JOIN locataires t ON t.id=l.locataire_id
            WHERE l.actif=TRUE ORDER BY p.nom, t.nom"""
     )
+
+
+def historique_baux() -> pd.DataFrame:
+    """Retourne tous les baux, actifs ou terminés, avec leurs données de préavis."""
+    return query(
+        """SELECT l.id, l.date_debut AS start_date, l.date_fin AS end_date, l.actif AS active,
+                  l.loyer_mensuel AS monthly_rent, l.charges_mensuelles AS monthly_charges,
+                  l.date_reception_preavis AS notice_received_date, l.mode_reception_preavis AS notice_delivery_method,
+                  l.auteur_preavis AS notice_author, l.date_fin_preavis AS notice_end_date,
+                  l.motif_fin AS end_reason, l.notes_fin AS end_notes,
+                  p.nom AS property_name, p.adresse AS address,
+                  t.prenom AS first_name, t.nom AS last_name
+           FROM baux l JOIN biens p ON p.id=l.bien_id JOIN locataires t ON t.id=l.locataire_id
+           ORDER BY l.actif DESC, l.date_fin DESC, l.date_debut DESC"""
+    )
+
+
+def terminer_bail(bail_id: int, date_fin: date, date_reception_preavis: date | None,
+                  mode_reception_preavis: str | None, auteur_preavis: str | None,
+                  date_fin_preavis: date | None, motif_fin: str | None, notes_fin: str | None) -> None:
+    """Archive les informations de départ, clôture le bail et conserve le dernier loyer du bien."""
+    with engine.begin() as conn:
+        conn.execute(text("""UPDATE baux SET actif=FALSE, date_fin=:date_fin,
+                            date_reception_preavis=:date_reception_preavis,
+                            mode_reception_preavis=:mode_reception_preavis, auteur_preavis=:auteur_preavis,
+                            date_fin_preavis=:date_fin_preavis, motif_fin=:motif_fin, notes_fin=:notes_fin
+                            WHERE id=:id AND actif=TRUE"""), {
+            "id": bail_id, "date_fin": date_fin, "date_reception_preavis": date_reception_preavis,
+            "mode_reception_preavis": mode_reception_preavis, "auteur_preavis": auteur_preavis,
+            "date_fin_preavis": date_fin_preavis, "motif_fin": motif_fin, "notes_fin": notes_fin,
+        })
+        conn.execute(text("""UPDATE biens b JOIN baux ba ON ba.bien_id=b.id
+                             SET b.loyer_base=ba.loyer_mensuel WHERE ba.id=:id"""), {"id": bail_id})
 
 
 def organisation() -> dict:

@@ -60,7 +60,7 @@ def make_receipt(lease, month: date, paid: float, organisation: dict) -> bytes:
 
     y -= 4.0 * cm
     pdf.setFont("Helvetica", 10)
-    pdf.drawString(2 * cm, y, "Je soussigné(e), bailleur, reconnais avoir reçu le règlement ci-dessus")
+    pdf.drawString(2 * cm, y, f"{forme} {bailleur}, en qualité de bailleur, reconnaît avoir reçu le règlement ci-dessus")
     pdf.drawString(2 * cm, y - 0.5 * cm, "pour la période indiquée et en donne quittance au locataire.")
     pdf.drawString(2 * cm, y - 1.7 * cm, f"Fait le {date.today().strftime('%d/%m/%Y')}")
     pdf.setFont("Helvetica-Oblique", 8)
