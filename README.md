@@ -7,8 +7,12 @@ Application Streamlit en français pour piloter un parc locatif : appartements n
 - Tableau de bord mensuel : montants dus, encaissés et restants, avec statut par appartement.
 - Gestion complète des biens (numéro de voie, voie, étage et loyer de base), locataires et baux, avec historique conservé. L'adresse libre est facultative lorsque le numéro et la voie sont renseignés.
 - Gestion des locations par onglets : récapitulatif, création, préparation du préavis et fin de bail, puis historique filtrable par logement ou locataire.
+- À la création d'un bail, la date de signature, la date de renouvellement, la date de révision et le libellé de la première échéance reprennent automatiquement la date de début du bail.
+- Le montant de la première échéance est recalculé automatiquement dès que la date de début du bail est modifiée.
+- Le formulaire de création d'un bail ne se soumet que par le bouton « Créer le bail » ; la touche Entrée ne déclenche pas d'enregistrement.
 - Les baux, quittances, lettres de révision et préavis téléversés sont classés localement par locataire dans `data/documents/locataires/`.
 - Fiche locataire : date et pays de naissance, dépôt de CNI et consultation des documents enregistrés.
+- Chaque relevé bancaire téléversé est conservé sur le serveur dans `data/releves_bancaires/année/mois/`, avec déduplication par empreinte du fichier.
 - Enregistrement manuel des règlements locataires, CAF ou autres.
 - Import de relevés bancaires CSV, proposition de rapprochement, validation manuelle et détection de doublons.
 - Quittances PDF proposées seulement pour les mois réglés intégralement.

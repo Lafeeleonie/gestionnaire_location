@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import re
 from datetime import date
+from io import BytesIO
 from pathlib import Path
 
 import pandas as pd
@@ -14,7 +15,7 @@ from metier.database import (
     annexes_du_bail, archiver_bail_final, dernier_indice_irl, marquer_lettre_preparee, organisation, property_options, query, sauvegarder_annexe_bail, sauvegarder_diagnostic_dpe, sauvegarder_organisation, scalar, terminer_bail, tenant_options, enregistrer_document_locataire, enregistrer_document_locatif, documents_du_locataire,
 )
 from metier.bail import AnnexData, calculer_premiere_echeance_prorata, generate_lease_document
-from metier.documents import sauvegarder_document_locatif
+from metier.documents import sauvegarder_document_locatif, sauvegarder_releve_bancaire
 from metier.quittances import make_receipt, make_revision_letter
 from metier.rapprochement import identifiant_transaction, lire_operations_positives, normalise, proposition_bail
 from metier.revision_loyer import ZONES_IRL, calculer_loyer_revise, en_date, verifier_revision
@@ -457,6 +458,9 @@ def tenants() -> None:
 
 def leases() -> None:
     st.header("Locations / baux")
+    confirmation_creation = st.session_state.pop("confirmation_creation_bail", None)
+    if confirmation_creation:
+        st.success(confirmation_creation)
     properties_df = property_options(active_only=True)
     tenants_df = tenant_options(active_only=True)
     current = active_leases()
@@ -491,11 +495,10 @@ def leases() -> None:
         selected_property = properties_df[properties_df.id == property_id].iloc[0]
         default_rent = nombre_ou_zero(selected_property["base_rent"])
         st.caption(f"Loyer de base enregistré pour ce bien : {euro(default_rent) if default_rent else 'non renseigné'}")
-        with st.form("lease_create", clear_on_submit=True):
+        start_date = st.date_input("Début du bail *", value=date.today(), key=f"lease_start_date_{property_id}")
+        with st.form("lease_create", clear_on_submit=True, enter_to_submit=False):
             tenant_id = st.selectbox("Locataire *", list(tenant_labels), format_func=tenant_labels.get)
-            c3, c4 = st.columns(2)
-            start_date = c3.date_input("Début du bail *", value=date.today())
-            end_date = c4.date_input("Fin du bail (optionnelle)", value=None)
+            end_date = st.date_input("Fin du bail (optionnelle)", value=None)
             c5, c6, c7 = st.columns(3)
             monthly_rent = c5.number_input("Loyer hors charges (€) *", min_value=0.0, value=default_rent, step=10.0, key=f"monthly_rent_{property_id}")
             monthly_charges = c6.number_input("Charges mensuelles (€)", min_value=0.0, step=10.0)
@@ -505,17 +508,17 @@ def leases() -> None:
             periodicity = c13.selectbox("Périodicité", ["Mensuelle"])
             payment_term = c14.selectbox("Terme de paiement", ["À échoir", "À terme échu"])
             deposit = st.number_input("Dépôt de garantie (€)", min_value=0.0, value=monthly_rent, step=10.0, key=f"deposit_{property_id}", help="Prérempli avec un mois de loyer hors charges ; ajustable si nécessaire.")
-            c15, c16 = st.columns(2)
-            signature_date = c15.date_input("Date de signature", value=date.today())
-            first_payment = c16.number_input("Première échéance (€)", min_value=0.0, value=calculer_premiere_echeance_prorata(start_date, monthly_rent, monthly_charges), step=10.0, help="Prérempli au prorata des jours d'occupation du mois de prise d'effet.")
-            first_period = st.text_input("Période de la première échéance", value=start_date.strftime("%B %Y"))
+            signature_date = start_date
+            revision_date = start_date
+            renewal_date = start_date
+            st.caption(f"Date de signature, date annuelle de révision et date de renouvellement : {start_date.strftime('%d/%m/%Y')}.")
+            first_payment = st.number_input("Première échéance (€)", min_value=0.0, value=calculer_premiere_echeance_prorata(start_date, monthly_rent, monthly_charges), step=10.0, key=f"first_payment_{property_id}_{start_date.isoformat()}", help="Prérempli au prorata des jours d'occupation du mois de prise d'effet et actualisé au changement de la date de début.")
+            first_period = month_label(start_date)
+            st.caption(f"Période de la première échéance : {first_period}.")
             prorata_auto = st.checkbox("Calculer automatiquement la première échéance au prorata", value=True)
             caf_reference = st.text_input("Référence CAF (facultative)")
             st.caption("Une clause de révision annuelle selon l'IRL INSEE sera systématiquement intégrée au bail.")
-            c8, c9 = st.columns(2)
-            revision_date = c8.date_input("Date annuelle de révision", value=date.today())
-            zone_irl = c9.selectbox("Zone IRL", ["Métropole", "Corse", "Outre-mer"])
-            renewal_date = st.date_input("Date du dernier renouvellement / de la dernière reconduction", value=start_date)
+            zone_irl = st.selectbox("Zone IRL", ["Métropole", "Corse", "Outre-mer"])
             notes = st.text_area("Notes du bail")
             if st.form_submit_button("Créer le bail", type="primary"):
                 overlap = scalar("SELECT COUNT(*) FROM baux WHERE bien_id=:property_id AND actif=TRUE",
@@ -539,7 +542,7 @@ def leases() -> None:
                          "irl_value": float(irl["valeur"]) if irl else None,
                          "irl_period": f"T{irl['trimestre']} {irl['annee']}" if irl else None, "notes": notes},
                     )
-                    st.success("Bail créé.")
+                    st.session_state["confirmation_creation_bail"] = "Bail créé avec succès."
                     st.rerun()
 
 
@@ -800,15 +803,17 @@ def import_bank() -> None:
     if uploaded is None:
         st.info("Colonnes reconnues automatiquement : date, libellé / description, montant / crédit.")
         return
+    contenu_releve = uploaded.getvalue()
+    chemin_releve = sauvegarder_releve_bancaire(uploaded.name, contenu_releve, month.year, month.month)
+    st.caption(f"Copie du relevé enregistrée sur le serveur : {chemin_releve.relative_to(Path(__file__).resolve().parent)}")
     if leases_df.empty:
         st.warning("Aucun bail actif : aucun règlement ne peut être rapproché.")
         return
 
     try:
-        raw = pd.read_csv(uploaded, sep=None, engine="python", encoding="utf-8-sig")
+        raw = pd.read_csv(BytesIO(contenu_releve), sep=None, engine="python", encoding="utf-8-sig")
     except UnicodeDecodeError:
-        uploaded.seek(0)
-        raw = pd.read_csv(uploaded, sep=None, engine="python", encoding="latin-1")
+        raw = pd.read_csv(BytesIO(contenu_releve), sep=None, engine="python", encoding="latin-1")
     if raw.empty:
         st.warning("Le fichier ne contient aucune ligne.")
         return

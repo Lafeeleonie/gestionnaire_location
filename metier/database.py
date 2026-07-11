@@ -247,6 +247,13 @@ def initialise_database() -> None:
             UNIQUE KEY uq_document_locataire (locataire_id,type_document,nom_fichier),
             CONSTRAINT fk_document_identite_locataire FOREIGN KEY (locataire_id) REFERENCES locataires(id)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+        """CREATE TABLE IF NOT EXISTS releves_bancaires (
+            id INT AUTO_INCREMENT PRIMARY KEY, empreinte CHAR(64) NOT NULL UNIQUE,
+            nom_fichier VARCHAR(255) NOT NULL, chemin_fichier VARCHAR(500) NOT NULL,
+            date_debut DATE NULL, date_fin DATE NULL, nombre_operations INT NOT NULL DEFAULT 0,
+            total_credits DECIMAL(12,2) NOT NULL DEFAULT 0, colonnes TEXT,
+            cree_le TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
         """CREATE TABLE IF NOT EXISTS diagnostics_logement (
             id INT AUTO_INCREMENT PRIMARY KEY, bien_id INT NOT NULL,
             type_diagnostic VARCHAR(50) NOT NULL, nom_fichier VARCHAR(255) NOT NULL,
@@ -496,6 +503,23 @@ def documents_du_locataire(locataire_id: int) -> pd.DataFrame:
            FROM documents_locatifs WHERE locataire_id=:id
            ORDER BY cree_le DESC""", {"id": locataire_id}
     )
+
+
+def enregistrer_releve_bancaire(empreinte: str, nom_fichier: str, chemin_fichier: str,
+                                date_debut: date | None, date_fin: date | None,
+                                nombre_operations: int, total_credits: float, colonnes: str) -> None:
+    execute(
+        """INSERT INTO releves_bancaires (empreinte,nom_fichier,chemin_fichier,date_debut,date_fin,nombre_operations,total_credits,colonnes)
+           VALUES (:empreinte,:nom_fichier,:chemin_fichier,:date_debut,:date_fin,:nombre_operations,:total_credits,:colonnes)
+           ON DUPLICATE KEY UPDATE nom_fichier=VALUES(nom_fichier),chemin_fichier=VALUES(chemin_fichier),date_debut=VALUES(date_debut),date_fin=VALUES(date_fin),nombre_operations=VALUES(nombre_operations),total_credits=VALUES(total_credits),colonnes=VALUES(colonnes)""",
+        {"empreinte": empreinte, "nom_fichier": nom_fichier, "chemin_fichier": chemin_fichier,
+         "date_debut": date_debut, "date_fin": date_fin, "nombre_operations": nombre_operations,
+         "total_credits": total_credits, "colonnes": colonnes},
+    )
+
+
+def releves_bancaires_enregistres() -> pd.DataFrame:
+    return query("SELECT id,nom_fichier,chemin_fichier,date_debut,date_fin,nombre_operations,total_credits,colonnes,cree_le FROM releves_bancaires ORDER BY cree_le DESC, id DESC")
 
 
 def sauvegarder_diagnostic_dpe(bien_id: int, nom_fichier: str, contenu: bytes, mime_type: str, date_expiration=None) -> None:

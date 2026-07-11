@@ -7,6 +7,7 @@ __pycache__/
 exports/
 data/diagnostics/
 data/documents/
+data/releves_bancaires/
 *.xlsx
 *.csv
 .agents\skills/developing-with-streamlit/
