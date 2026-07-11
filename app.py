@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 import re
 from datetime import date
-from io import BytesIO
+from hashlib import sha256
 from pathlib import Path
 
 import pandas as pd
@@ -12,12 +12,13 @@ import streamlit as st
 from metier.database import (
     active_leases, diagnostic_dpe, execute, execute_insert_id, first_day, historique_baux, initialise_database, leases_for_month,
     appliquer_revision_loyer, enregistrer_revision_loyer, historique_revisions_loyer, indices_irl,
-    annexes_du_bail, archiver_bail_final, dernier_indice_irl, marquer_lettre_preparee, organisation, property_options, query, sauvegarder_annexe_bail, sauvegarder_diagnostic_dpe, sauvegarder_organisation, scalar, terminer_bail, tenant_options, enregistrer_document_locataire, enregistrer_document_locatif, documents_du_locataire,
+    annexes_du_bail, archiver_bail_final, dernier_indice_irl, marquer_lettre_preparee, organisation, property_options, query, sauvegarder_annexe_bail, sauvegarder_diagnostic_dpe, sauvegarder_organisation, scalar, terminer_bail, tenant_options, enregistrer_document_locataire, enregistrer_document_locatif, documents_du_locataire, enregistrer_releve_bancaire, releves_bancaires_enregistres,
 )
 from metier.bail import AnnexData, calculer_premiere_echeance_prorata, generate_lease_document
 from metier.documents import sauvegarder_document_locatif, sauvegarder_releve_bancaire
 from metier.quittances import make_receipt, make_revision_letter
-from metier.rapprochement import identifiant_transaction, lire_operations_positives, normalise, proposition_bail
+from metier.rapprochement import identifiant_transaction, lire_dates, lire_operations_positives, normalise, proposition_bail
+from metier.releves_bancaires import lire_releve_csv, premier_jour_mois
 from metier.revision_loyer import ZONES_IRL, calculer_loyer_revise, en_date, verifier_revision
 from metier.suivi import enrichir_suivi_mensuel
 
@@ -796,81 +797,172 @@ def rent_revisions() -> None:
 
 def import_bank() -> None:
     st.header("Import des relevés bancaires")
-    st.write("Importez un CSV bancaire. L'application propose automatiquement une location selon le libellé et le montant, puis vous validez chaque ligne.")
-    month = first_day(st.date_input("Mois auquel affecter les règlements", value=first_day(date.today()), key="bank_month"))
-    uploaded = st.file_uploader("Relevé bancaire CSV", type=["csv", "txt"])
-    leases_df = active_leases()
-    if uploaded is None:
-        st.info("Colonnes reconnues automatiquement : date, libellé / description, montant / crédit.")
-        return
-    contenu_releve = uploaded.getvalue()
-    chemin_releve = sauvegarder_releve_bancaire(uploaded.name, contenu_releve, month.year, month.month)
-    st.caption(f"Copie du relevé enregistrée sur le serveur : {chemin_releve.relative_to(Path(__file__).resolve().parent)}")
-    if leases_df.empty:
-        st.warning("Aucun bail actif : aucun règlement ne peut être rapproché.")
-        return
+    import_tab, history_tab = st.tabs(["Importer et rapprocher", "Relevés enregistrés"])
 
-    try:
-        raw = pd.read_csv(BytesIO(contenu_releve), sep=None, engine="python", encoding="utf-8-sig")
-    except UnicodeDecodeError:
-        raw = pd.read_csv(BytesIO(contenu_releve), sep=None, engine="python", encoding="latin-1")
-    if raw.empty:
-        st.warning("Le fichier ne contient aucune ligne.")
-        return
-    st.caption("Aperçu du fichier importé")
-    st.dataframe(raw.head(10), hide_index=True, width="stretch")
+    with import_tab:
+        st.write("Importez un CSV bancaire. Chaque crédit est affecté par défaut au mois de sa date d'opération ; un même relevé peut donc couvrir plusieurs mois.")
+        uploaded = st.file_uploader("Relevé bancaire CSV", type=["csv", "txt"])
+        if uploaded is None:
+            st.info("Colonnes reconnues automatiquement : date, libellé / description, montant / crédit.")
+        else:
+            contenu_releve = uploaded.getvalue()
+            try:
+                raw = lire_releve_csv(contenu_releve)
+            except (UnicodeDecodeError, pd.errors.ParserError) as exc:
+                st.error(f"Le fichier ne peut pas être lu : {exc}")
+                return
+            if raw.empty:
+                st.warning("Le fichier ne contient aucune ligne.")
+                return
+            st.caption("Aperçu du fichier lu")
+            st.dataframe(raw.head(10), hide_index=True, width="stretch")
 
-    columns = list(raw.columns)
-    normal_columns = {col: normalise(col) for col in columns}
-    def guessed(words: list[str]) -> str:
-        return next((col for col in columns if any(word in normal_columns[col] for word in words)), columns[0])
+            columns = list(raw.columns)
+            normal_columns = {col: normalise(col) for col in columns}
 
-    c1, c2, c3 = st.columns(3)
-    date_col = c1.selectbox("Colonne date", columns, index=columns.index(guessed(["date"])))
-    description_col = c2.selectbox("Colonne libellé", columns, index=columns.index(guessed(["libelle", "description", "operation", "motif"])))
-    amount_col = c3.selectbox("Colonne montant", columns, index=columns.index(guessed(["montant", "credit", "amount", "somme"])))
+            def guessed(words: list[str]) -> str:
+                return next((col for col in columns if any(word in normal_columns[col] for word in words)), columns[0])
 
-    staged = lire_operations_positives(raw, date_col, description_col, amount_col)
-    if staged.empty:
-        st.warning("Aucun crédit positif lisible n'a été trouvé.")
-        return
+            c1, c2, c3 = st.columns(3)
+            date_col = c1.selectbox("Colonne date", columns, index=columns.index(guessed(["date"])))
+            description_col = c2.selectbox("Colonne libellé", columns, index=columns.index(guessed(["libelle", "description", "operation", "motif"])))
+            amount_col = c3.selectbox("Colonne montant", columns, index=columns.index(guessed(["montant", "credit", "amount", "somme"])))
+            dates_document = sorted(lire_dates(raw[date_col]).dropna().dt.date.tolist())
+            debut = dates_document[0] if dates_document else date.today()
+            fin = dates_document[-1] if dates_document else debut
+            chemin_releve = sauvegarder_releve_bancaire(uploaded.name, contenu_releve, debut.year, debut.month)
+            chemin_relatif = str(chemin_releve.relative_to(Path(__file__).resolve().parent))
+            staged = lire_operations_positives(raw, date_col, description_col, amount_col)
+            enregistrer_releve_bancaire(
+                sha256(contenu_releve).hexdigest(), uploaded.name, chemin_relatif, debut, fin,
+                len(staged), float(staged.amount.sum()), ", ".join(columns),
+            )
+            st.caption(f"Relevé enregistré : {chemin_relatif} — période lue du {debut.strftime('%d/%m/%Y')} au {fin.strftime('%d/%m/%Y')}.")
+            if staged.empty:
+                st.warning("Le relevé est enregistré, mais aucun crédit positif n'a été lu. Vérifiez la colonne montant : les données brutes restent consultables dans l'onglet « Relevés enregistrés ».")
+                return
 
-    labels = {0: "— Ne pas importer —"}
-    for _, lease in leases_df.iterrows():
-        labels[int(lease.id)] = f"{lease.property_name} — {lease.first_name} {lease.last_name} ({euro(lease.due_amount)})"
+            dates_operations = sorted(staged.date.tolist())
 
-    st.subheader("Validation des rapprochements")
-    st.caption("Pour chaque crédit, choisissez le bail concerné et la source. Les doublons sont ignorés.")
-    with st.form("bank_import"):
-        assignments, sources = {}, {}
-        for row_index, row in staged.iterrows():
-            proposed = proposition_bail(row, leases_df)
-            a, b, c, d, e = st.columns([1.2, 3.3, 1.1, 2.8, 1.2])
-            a.write(row.date.strftime("%d/%m/%Y"))
-            b.write(str(row.reference)[:90])
-            c.write(euro(row.amount))
-            assignments[row_index] = d.selectbox("Affectation", list(labels), index=list(labels).index(proposed),
-                                                  format_func=labels.get, key=f"assignment_{row_index}", label_visibility="collapsed")
-            sources[row_index] = e.selectbox("Source", ["Locataire", "CAF", "Autre"],
-                                              key=f"source_{row_index}", label_visibility="collapsed")
-        if st.form_submit_button("Importer les lignes sélectionnées", type="primary"):
-            added = 0
-            for row_index, lease_id in assignments.items():
-                if not lease_id:
-                    continue
-                row = staged.loc[row_index]
-                transaction_id = identifiant_transaction(row)
-                if not scalar("SELECT COUNT(*) FROM paiements WHERE identifiant_transaction=:id", {"id": transaction_id}):
-                    execute(
-                        """INSERT INTO paiements (bail_id,date_paiement,montant,origine_paiement,reference,identifiant_transaction,mois_concerne)
-                           VALUES (:lease,:payment_date,:amount,:source,:reference,:transaction_id,:month)""",
-                        {"lease": int(lease_id), "payment_date": row.date, "amount": float(row.amount),
-                         "source": sources[row_index], "reference": str(row.reference),
-                         "transaction_id": transaction_id, "month": month},
-                    )
-                    added += 1
-            st.success(f"{added} règlement(s) importé(s).")
-            st.rerun()
+            leases_df = active_leases()
+            if leases_df.empty:
+                st.warning("Aucun bail actif : le relevé est conservé, mais aucun règlement ne peut être rapproché.")
+                return
+            labels = {0: "— Ne pas importer —"}
+            for _, lease in leases_df.iterrows():
+                labels[int(lease.id)] = f"{lease.property_name} — {lease.first_name} {lease.last_name} ({euro(lease.due_amount)})"
+            mois_disponibles = sorted({premier_jour_mois(value) for value in dates_operations})
+
+            st.subheader("Validation des rapprochements")
+            st.caption("Le mois proposé pour chaque ligne provient de la date lue dans le relevé. Vous pouvez le modifier avant l'import.")
+            with st.form("bank_import", enter_to_submit=False):
+                assignments, covered_months, sources = {}, {}, {}
+                for row_index, row in staged.iterrows():
+                    proposed = proposition_bail(row, leases_df)
+                    a, b, c, d, e, f = st.columns([1.1, 3.0, 1.0, 2.6, 1.7, 1.2])
+                    a.write(row.date.strftime("%d/%m/%Y"))
+                    b.write(str(row.reference)[:90])
+                    c.write(euro(row.amount))
+                    assignments[row_index] = d.selectbox("Affectation", list(labels), index=list(labels).index(proposed), format_func=labels.get, key=f"assignment_{row_index}", label_visibility="collapsed")
+                    default_month = premier_jour_mois(row.date)
+                    covered_months[row_index] = e.selectbox("Mois concerné", mois_disponibles, index=mois_disponibles.index(default_month), format_func=month_label, key=f"covered_month_{row_index}", label_visibility="collapsed")
+                    sources[row_index] = f.selectbox("Source", ["Locataire", "CAF", "Autre"], key=f"source_{row_index}", label_visibility="collapsed")
+                if st.form_submit_button("Importer les lignes sélectionnées", type="primary"):
+                    added = 0
+                    for row_index, lease_id in assignments.items():
+                        if not lease_id:
+                            continue
+                        row = staged.loc[row_index]
+                        transaction_id = identifiant_transaction(row)
+                        if not scalar("SELECT COUNT(*) FROM paiements WHERE identifiant_transaction=:id", {"id": transaction_id}):
+                            execute(
+                                """INSERT INTO paiements (bail_id,date_paiement,montant,origine_paiement,reference,identifiant_transaction,mois_concerne)
+                                   VALUES (:lease,:payment_date,:amount,:source,:reference,:transaction_id,:month)""",
+                                {"lease": int(lease_id), "payment_date": row.date, "amount": float(row.amount),
+                                 "source": sources[row_index], "reference": str(row.reference),
+                                 "transaction_id": transaction_id, "month": covered_months[row_index]},
+                            )
+                            added += 1
+                    st.success(f"{added} règlement(s) importé(s).")
+                    st.rerun()
+
+    with history_tab:
+        st.subheader("Données des relevés enregistrés")
+        saved = releves_bancaires_enregistres()
+        if saved.empty:
+            st.info("Aucun relevé enregistré.")
+        else:
+            display = saved.rename(columns={"nom_fichier": "Fichier", "date_debut": "Début", "date_fin": "Fin", "nombre_operations": "Crédits lus", "total_credits": "Total crédits", "cree_le": "Enregistré le"})
+            st.dataframe(display[["Fichier", "Début", "Fin", "Crédits lus", "Total crédits", "Enregistré le"]], hide_index=True, width="stretch")
+            selected_id = st.selectbox("Consulter un relevé", saved.id.tolist(), format_func=lambda value: saved.loc[saved.id == value, "nom_fichier"].iloc[0], key="saved_bank_statement")
+            selected = saved[saved.id == selected_id].iloc[0]
+            racine_releves = (Path(__file__).resolve().parent / "data" / "releves_bancaires").resolve()
+            chemin = (Path(__file__).resolve().parent / str(selected.chemin_fichier)).resolve()
+            if racine_releves in chemin.parents and chemin.is_file():
+                contenu = chemin.read_bytes()
+                try:
+                    raw = lire_releve_csv(contenu)
+                    st.caption(f"Colonnes détectées : {selected.colonnes}")
+                    st.dataframe(raw, hide_index=True, width="stretch")
+                    with st.expander("Continuer le rapprochement de ce relevé", expanded=True):
+                        columns = list(raw.columns)
+                        normal_columns = {col: normalise(col) for col in columns}
+
+                        def guessed_saved(words: list[str]) -> str:
+                            return next((col for col in columns if any(word in normal_columns[col] for word in words)), columns[0])
+
+                        c1, c2, c3 = st.columns(3)
+                        date_col = c1.selectbox("Colonne date", columns, index=columns.index(guessed_saved(["date"])), key=f"saved_date_{selected_id}")
+                        description_col = c2.selectbox("Colonne libellé", columns, index=columns.index(guessed_saved(["libelle", "description", "operation", "motif"])), key=f"saved_description_{selected_id}")
+                        amount_col = c3.selectbox("Colonne montant", columns, index=columns.index(guessed_saved(["montant", "credit", "amount", "somme"])), key=f"saved_amount_{selected_id}")
+                        staged = lire_operations_positives(raw, date_col, description_col, amount_col)
+                        if staged.empty:
+                            st.warning("Aucun crédit positif lisible avec les colonnes sélectionnées.")
+                        else:
+                            leases_df = active_leases()
+                            if leases_df.empty:
+                                st.warning("Aucun bail actif : aucun règlement ne peut être rapproché.")
+                            else:
+                                labels = {0: "— Ne pas importer —"}
+                                for _, lease in leases_df.iterrows():
+                                    labels[int(lease.id)] = f"{lease.property_name} — {lease.first_name} {lease.last_name} ({euro(lease.due_amount)})"
+                                mois_disponibles = sorted({premier_jour_mois(value) for value in staged.date.tolist()})
+                                st.caption("Les doublons sont ignorés. Les mois proposés viennent de la date de chaque opération.")
+                                with st.form(f"bank_reconciliation_saved_{selected_id}", enter_to_submit=False):
+                                    assignments, covered_months, sources = {}, {}, {}
+                                    for row_index, row in staged.iterrows():
+                                        proposed = proposition_bail(row, leases_df)
+                                        a, b, c, d, e, f = st.columns([1.1, 3.0, 1.0, 2.6, 1.7, 1.2])
+                                        a.write(row.date.strftime("%d/%m/%Y"))
+                                        b.write(str(row.reference)[:90])
+                                        c.write(euro(row.amount))
+                                        assignments[row_index] = d.selectbox("Affectation", list(labels), index=list(labels).index(proposed), format_func=labels.get, key=f"saved_assignment_{selected_id}_{row_index}", label_visibility="collapsed")
+                                        default_month = premier_jour_mois(row.date)
+                                        covered_months[row_index] = e.selectbox("Mois concerné", mois_disponibles, index=mois_disponibles.index(default_month), format_func=month_label, key=f"saved_month_{selected_id}_{row_index}", label_visibility="collapsed")
+                                        sources[row_index] = f.selectbox("Source", ["Locataire", "CAF", "Autre"], key=f"saved_source_{selected_id}_{row_index}", label_visibility="collapsed")
+                                    if st.form_submit_button("Importer les lignes sélectionnées", type="primary"):
+                                        added = 0
+                                        for row_index, lease_id in assignments.items():
+                                            if not lease_id:
+                                                continue
+                                            row = staged.loc[row_index]
+                                            transaction_id = identifiant_transaction(row)
+                                            if not scalar("SELECT COUNT(*) FROM paiements WHERE identifiant_transaction=:id", {"id": transaction_id}):
+                                                execute(
+                                                    """INSERT INTO paiements (bail_id,date_paiement,montant,origine_paiement,reference,identifiant_transaction,mois_concerne)
+                                                       VALUES (:lease,:payment_date,:amount,:source,:reference,:transaction_id,:month)""",
+                                                    {"lease": int(lease_id), "payment_date": row.date, "amount": float(row.amount),
+                                                     "source": sources[row_index], "reference": str(row.reference),
+                                                     "transaction_id": transaction_id, "month": covered_months[row_index]},
+                                                )
+                                                added += 1
+                                        st.success(f"{added} règlement(s) importé(s).")
+                                        st.rerun()
+                except (UnicodeDecodeError, pd.errors.ParserError) as exc:
+                    st.warning(f"Le fichier enregistré ne peut plus être lu : {exc}")
+                st.download_button("Télécharger le relevé", data=contenu, file_name=selected.nom_fichier, mime="text/csv", key=f"download_statement_{selected_id}")
+            else:
+                st.error("Le fichier du relevé n'est plus disponible sur le serveur.")
 
 
 def receipts() -> None:

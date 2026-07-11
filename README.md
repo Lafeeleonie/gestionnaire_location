@@ -12,9 +12,10 @@ Application Streamlit en français pour piloter un parc locatif : appartements n
 - Le formulaire de création d'un bail ne se soumet que par le bouton « Créer le bail » ; la touche Entrée ne déclenche pas d'enregistrement.
 - Les baux, quittances, lettres de révision et préavis téléversés sont classés localement par locataire dans `data/documents/locataires/`.
 - Fiche locataire : date et pays de naissance, dépôt de CNI et consultation des documents enregistrés.
-- Chaque relevé bancaire téléversé est conservé sur le serveur dans `data/releves_bancaires/année/mois/`, avec déduplication par empreinte du fichier.
+- Chaque relevé bancaire téléversé est conservé sur le serveur dans `data/releves_bancaires/année/mois/`, avec déduplication par empreinte, période lue, données consultables et téléchargement depuis l'interface.
 - Enregistrement manuel des règlements locataires, CAF ou autres.
-- Import de relevés bancaires CSV, proposition de rapprochement, validation manuelle et détection de doublons.
+- Import de relevés bancaires CSV, proposition de rapprochement, affectation automatique par mois de l'opération (modifiable ligne par ligne), validation manuelle et détection de doublons.
+- Un relevé bancaire enregistré peut être rouvert pour poursuivre ou reprendre son rapprochement, sans nouveau téléversement.
 - Quittances PDF proposées seulement pour les mois réglés intégralement.
 - Fiche SCI : dénomination, siège social, SIREN/SIRET, capital, RCS et coordonnées, reportés sur les quittances.
 - Navigation par menu vertical ; la page courante est conservée dans l'URL après un rechargement.

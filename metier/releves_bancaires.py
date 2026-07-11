@@ -1,7 +1,8 @@
 """Lecture des fichiers de relevés bancaires exportés au format CSV."""
 from __future__ import annotations
 
-from io import BytesIO
+import csv
+from io import StringIO
 from datetime import date
 
 import pandas as pd
@@ -10,9 +11,18 @@ import pandas as pd
 def lire_releve_csv(contenu: bytes) -> pd.DataFrame:
     """Lit un export CSV bancaire en gérant les encodages français usuels."""
     try:
-        return pd.read_csv(BytesIO(contenu), sep=None, engine="python", encoding="utf-8-sig")
+        texte = contenu.decode("utf-8-sig")
     except UnicodeDecodeError:
-        return pd.read_csv(BytesIO(contenu), sep=None, engine="python", encoding="latin-1")
+        texte = contenu.decode("latin-1")
+    premiere_ligne = next((ligne for ligne in texte.splitlines() if ligne.strip()), "")
+    separateurs = [";", ",", "\t", "|"]
+    separateur = max(separateurs, key=premiere_ligne.count)
+    lecteur = csv.reader(StringIO(texte), delimiter=separateur)
+    entete = next(lecteur, [])
+    if not entete:
+        return pd.DataFrame()
+    lignes = [ligne[:len(entete)] for ligne in lecteur if ligne]
+    return pd.DataFrame(lignes, columns=entete)
 
 
 def premier_jour_mois(value: date) -> date:

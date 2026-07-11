@@ -13,16 +13,37 @@ def normalise(value: object) -> str:
     )
 
 
+def lire_dates(values: pd.Series) -> pd.Series:
+    """Lit les formats de dates usuels sans déclencher l'inférence ambiguë de Pandas."""
+    return pd.to_datetime(values.astype(str).str.strip(), format="mixed", dayfirst=True, errors="coerce")
+
+
+def lire_montants(values: pd.Series) -> pd.Series:
+    """Convertit les montants français ou internationaux, avec séparateurs de milliers."""
+    def normaliser_montant(value: object) -> str:
+        texte = "".join(char for char in str(value).strip() if char.isdigit() or char in ",.-")
+        derniere_virgule, dernier_point = texte.rfind(","), texte.rfind(".")
+        if derniere_virgule >= 0 and dernier_point >= 0:
+            separateur_decimal = "," if derniere_virgule > dernier_point else "."
+        elif derniere_virgule >= 0:
+            separateur_decimal = ","
+        else:
+            separateur_decimal = "."
+        sans_milliers = texte.replace(",", "").replace(".", "")
+        if separateur_decimal in texte:
+            decimals = texte.rsplit(separateur_decimal, 1)[-1]
+            return f"{sans_milliers[:-len(decimals)] or '0'}.{decimals}"
+        return sans_milliers
+
+    return pd.to_numeric(values.map(normaliser_montant), errors="coerce")
+
+
 def lire_operations_positives(raw: pd.DataFrame, date_col: str, description_col: str, amount_col: str) -> pd.DataFrame:
     """Normalise les trois colonnes choisies et conserve uniquement les crédits."""
     operations = raw[[date_col, description_col, amount_col]].copy()
     operations.columns = ["date", "reference", "amount"]
-    operations["date"] = pd.to_datetime(operations["date"], dayfirst=True, errors="coerce").dt.date
-    operations["amount"] = (
-        operations["amount"].astype(str).str.replace(" ", "", regex=False)
-        .str.replace(",", ".", regex=False).str.replace(r"[^0-9.-]", "", regex=True)
-    )
-    operations["amount"] = pd.to_numeric(operations["amount"], errors="coerce")
+    operations["date"] = lire_dates(operations["date"]).dt.date
+    operations["amount"] = lire_montants(operations["amount"])
     operations = operations.dropna(subset=["date", "amount"])
     return operations[operations.amount > 0].copy()
 
@@ -42,4 +63,3 @@ def proposition_bail(operation: pd.Series, baux: pd.DataFrame) -> int:
 def identifiant_transaction(operation: pd.Series) -> str:
     """Identifiant stable qui permet d'éviter le réimport d'une même opération."""
     return f"csv-{operation.date}-{float(operation.amount):.2f}-{normalise(operation.reference)[:100]}"
-
