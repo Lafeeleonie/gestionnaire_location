@@ -5,7 +5,7 @@ Application Streamlit en français pour piloter un parc locatif : appartements n
 ## Fonctions
 
 - Tableau de bord mensuel : montants dus, encaissés et restants, avec statut par appartement.
-- Gestion complète des biens (dont l'étage et le loyer de base), locataires et baux, avec historique conservé.
+- Gestion complète des biens (numéro de voie, voie, étage et loyer de base), locataires et baux, avec historique conservé. L'adresse libre est facultative lorsque le numéro et la voie sont renseignés.
 - Enregistrement manuel des règlements locataires, CAF ou autres.
 - Import de relevés bancaires CSV, proposition de rapprochement, validation manuelle et détection de doublons.
 - Quittances PDF proposées seulement pour les mois réglés intégralement.

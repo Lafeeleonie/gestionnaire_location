@@ -123,7 +123,7 @@ def dashboard() -> None:
 def properties() -> None:
     st.header("Appartements, meublés et garages")
     existing = property_options()
-    history_tab, manage_tab = st.tabs(["Parc et historique", "Créer / modifier"])
+    history_tab, create_tab, edit_tab = st.tabs(["Parc et historique", "Créer", "Modifier"])
 
     with history_tab:
         if existing.empty:
@@ -158,12 +158,12 @@ def properties() -> None:
             st.caption("Règlements reçus")
             st.dataframe(payments_history, hide_index=True, width="stretch")
 
-    with manage_tab:
+    with create_tab:
         with st.form("property_create", clear_on_submit=True):
             name = st.text_input("Nom du bien *", placeholder="T2 - rue des Lilas")
             c1, c2 = st.columns(2)
             prop_type = c1.selectbox("Type", ["Appartement", "Meublé", "Garage"])
-            address = c2.text_input("Adresse *")
+            address = c2.text_input("Adresse libre (facultative)")
             c3, c4, c5, c6 = st.columns(4)
             floor = c3.text_input("Étage", placeholder="Ex. RDC, 1er, 2e")
             dpe = c4.selectbox("Classe DPE", ["Non renseigné", "A", "B", "C", "D", "E", "F", "G"])
@@ -174,6 +174,7 @@ def properties() -> None:
             base_rent = st.number_input("Loyer de base hors charges (€)", min_value=0.0, step=10.0)
             notes = st.text_area("Notes")
             fiscal_id = st.text_input("Identifiant fiscal du logement")
+            st.caption("Le numéro de voie, la voie et l'étage permettent d'identifier le logement. L'adresse libre est facultative.")
             a1, a2, a3 = st.columns(3)
             street_number = a1.text_input("Numéro de voie", placeholder="Ex. 4")
             street_name = a2.text_input("Voie", placeholder="Ex. rue Voltaire")
@@ -200,15 +201,19 @@ def properties() -> None:
             dpe_document = st.file_uploader("Fichier DPE (PDF)", type=["pdf"], key="new_property_dpe")
             dpe_expiration = st.date_input("Expiration du DPE (facultative)", value=None, key="new_property_dpe_expiry")
             if st.form_submit_button("Créer le bien", type="primary"):
-                if not name or not address:
-                    st.warning("Le nom et l'adresse sont obligatoires.")
+                adresse_libre = address.strip()
+                adresse_complete = adresse_libre or " ".join(
+                    partie.strip() for partie in (street_number, street_name) if partie.strip()
+                )
+                if not name or not (adresse_libre or (street_number.strip() and street_name.strip())):
+                    st.warning("Le nom et le numéro et la voie (ou une adresse libre) sont obligatoires.")
                 else:
                     new_property_id = execute_insert_id(
                         """INSERT INTO biens (nom,type_bien,adresse,etage,dpe,loyer_base,code_postal,ville,nombre_pieces,surface,notes,
                            identifiant_fiscal,type_habitat,regime_juridique,periode_construction,parties_annexes,equipements,chauffage,eau_chaude,acces_communication,destination_locative,numero_voie,voie,complement_adresse,batiment,escalier,porte_lot,depenses_energie_min,depenses_energie_max,annee_reference_energie)
                            VALUES (:name,:type,:address,:floor,:dpe,:base_rent,:postal_code,:city,:rooms,:surface,:notes,
                            :fiscal_id,:habitat_type,:legal_regime,:construction_period,:annexes,:equipment,:heating,:hot_water,:communication,:destination,:street_number,:street_name,:address_complement,:building,:staircase,:door,:energy_min,:energy_max,:energy_year)""",
-                        {"name": name, "type": prop_type, "address": address, "postal_code": postal_code,
+                        {"name": name, "type": prop_type, "address": adresse_complete, "postal_code": postal_code,
                          "floor": floor, "dpe": None if dpe == "Non renseigné" else dpe, "base_rent": base_rent or None, "city": city, "rooms": rooms or None, "surface": surface or None, "notes": notes,
                          "fiscal_id": fiscal_id, "habitat_type": habitat_type, "legal_regime": legal_regime, "construction_period": construction_period,
                          "annexes": annexes, "equipment": equipment, "heating": heating, "hot_water": hot_water, "communication": communication, "destination": destination,
@@ -220,97 +225,109 @@ def properties() -> None:
                     st.success("Bien créé.")
                     st.rerun()
 
+    with edit_tab:
         if not existing.empty:
-            st.divider()
-            st.subheader("Modifier ou désactiver un bien")
-            target = st.selectbox(
-                "Bien à gérer", existing.id.tolist(),
-                format_func=lambda value: existing.loc[existing.id == value, "name"].iloc[0],
-                key="property_to_edit",
-            )
-            row = existing[existing.id == target].iloc[0]
-            with st.form("property_edit"):
-                name = st.text_input("Nom", value=row["name"])
-                c1, c2 = st.columns(2)
-                prop_type = c1.selectbox("Type", ["Appartement", "Meublé", "Garage"],
-                                         index=["Appartement", "Meublé", "Garage"].index(row["property_type"]))
-                address = c2.text_input("Adresse", value=row["address"])
-                c3, c4, c5, c6 = st.columns(4)
-                floor = c3.text_input("Étage", value=texte_ou_vide(row["floor"]))
-                dpe_options = ["Non renseigné", "A", "B", "C", "D", "E", "F", "G"]
-                dpe_value = texte_ou_vide(row["dpe"])
-                dpe = c4.selectbox("Classe DPE", dpe_options, index=dpe_options.index(dpe_value) if dpe_value in dpe_options else 0)
-                postal_code = c5.text_input("Code postal", value=texte_ou_vide(row["postal_code"]))
-                city = c6.text_input("Ville", value=texte_ou_vide(row["city"]))
-                surface = st.number_input("Surface (m²)", min_value=0.0, value=nombre_ou_zero(row["surface"]))
-                rooms = st.number_input("Nombre de pièces", min_value=0.0, value=nombre_ou_zero(row["rooms"]), step=0.5)
-                base_rent = st.number_input("Loyer de base hors charges (€)", min_value=0.0, value=nombre_ou_zero(row["base_rent"]), step=10.0)
-                notes = st.text_area("Notes", value=texte_ou_vide(row["notes"]))
-                fiscal_id = st.text_input("Identifiant fiscal du logement", value=texte_ou_vide(row["identifiant_fiscal"]))
-                a1, a2, a3 = st.columns(3)
-                street_number = a1.text_input("Numéro de voie", value=texte_ou_vide(row["numero_voie"]))
-                street_name = a2.text_input("Voie", value=texte_ou_vide(row["voie"]))
-                address_complement = a3.text_input("Complément d'adresse", value=texte_ou_vide(row["complement_adresse"]))
-                a4, a5, a6 = st.columns(3)
-                building = a4.text_input("Bâtiment", value=texte_ou_vide(row["batiment"]))
-                staircase = a5.text_input("Escalier", value=texte_ou_vide(row["escalier"]))
-                door = a6.text_input("Porte / lot", value=texte_ou_vide(row["porte_lot"]))
-                c7, c8, c9 = st.columns(3)
-                habitat_options = ["Immeuble collectif", "Maison individuelle", "À compléter"]
-                regime_options = ["Copropriété", "Mono-propriété", "À compléter"]
-                construction_options = ["Avant 1949", "1949 à 1974", "1975 à 1989", "1990 à 2005", "Depuis 2006", "À compléter"]
-                habitat_value = texte_ou_vide(row["type_habitat"])
-                regime_value = texte_ou_vide(row["regime_juridique"])
-                construction_value = texte_ou_vide(row["periode_construction"])
-                habitat_type = c7.selectbox("Type d'habitat", habitat_options, index=habitat_options.index(habitat_value) if habitat_value in habitat_options else 2)
-                legal_regime = c8.selectbox("Régime juridique", regime_options, index=regime_options.index(regime_value) if regime_value in regime_options else 2)
-                construction_period = c9.selectbox("Période de construction", construction_options, index=construction_options.index(construction_value) if construction_value in construction_options else 5)
-                annexes = st.text_area("Parties annexes", value=texte_ou_vide(row["parties_annexes"]))
-                equipment = st.text_area("Équipements", value=texte_ou_vide(row["equipements"]))
-                c10, c11 = st.columns(2)
-                heating_options = ["Individuel électrique", "Individuel gaz", "Individuel autre", "Collectif", "Sans chauffage", "Autre / à préciser"]
-                water_options = ["Individuelle électrique", "Individuelle gaz", "Individuelle autre", "Collective", "Sans eau chaude", "Autre / à préciser"]
-                destination_options = ["Habitation principale", "Usage mixte professionnel et habitation", "Garage / stationnement", "Autre / à préciser"]
-                heating_value = texte_ou_vide(row["chauffage"])
-                water_value = texte_ou_vide(row["eau_chaude"])
-                heating = c10.selectbox("Production de chauffage", heating_options, index=heating_options.index(heating_value) if heating_value in heating_options else 5)
-                hot_water = c11.selectbox("Production d'eau chaude", water_options, index=water_options.index(water_value) if water_value in water_options else 5)
-                communication = st.text_input("Accès TV / internet", value=texte_ou_vide(row["acces_communication"]))
-                destination_value = texte_ou_vide(row["destination_locative"]) or "Habitation principale"
-                destination = st.selectbox("Destination des locaux", destination_options, index=destination_options.index(destination_value) if destination_value in destination_options else 3)
-                e1, e2, e3 = st.columns(3)
-                energy_min = e1.number_input("Dépenses énergie min. (€)", min_value=0.0, value=nombre_ou_zero(row["depenses_energie_min"]), step=10.0)
-                energy_max = e2.number_input("Dépenses énergie max. (€)", min_value=0.0, value=nombre_ou_zero(row["depenses_energie_max"]), step=10.0)
-                energy_year = e3.number_input("Année de référence énergie", min_value=1900, max_value=2100, value=int(nombre_ou_zero(row["annee_reference_energie"]) or date.today().year))
-                dpe_document = st.file_uploader("Remplacer le fichier DPE (PDF)", type=["pdf"], key=f"property_dpe_{target}")
-                dpe_expiration = st.date_input("Expiration du DPE (facultative)", value=None, key=f"property_dpe_expiry_{target}")
-                active = st.checkbox("Bien actif", value=bool(row["active"]))
-                if st.form_submit_button("Enregistrer les modifications"):
-                    execute(
-                        """UPDATE biens SET nom=:name,type_bien=:type,adresse=:address,etage=:floor,dpe=:dpe,loyer_base=:base_rent,
-                           code_postal=:postal_code,ville=:city,nombre_pieces=:rooms,surface=:surface,notes=:notes,actif=:active,
-                           identifiant_fiscal=:fiscal_id,type_habitat=:habitat_type,regime_juridique=:legal_regime,periode_construction=:construction_period,
-                           parties_annexes=:annexes,equipements=:equipment,chauffage=:heating,eau_chaude=:hot_water,acces_communication=:communication,destination_locative=:destination,
-                           numero_voie=:street_number,voie=:street_name,complement_adresse=:address_complement,batiment=:building,escalier=:staircase,porte_lot=:door,depenses_energie_min=:energy_min,depenses_energie_max=:energy_max,annee_reference_energie=:energy_year
-                           WHERE id=:id""",
-                        {"id": int(target), "name": name, "type": prop_type, "address": address, "floor": floor, "dpe": None if dpe == "Non renseigné" else dpe, "base_rent": base_rent or None,
-                         "postal_code": postal_code, "city": city, "rooms": rooms or None,
-                         "surface": surface or None, "notes": notes, "active": active, "fiscal_id": fiscal_id,
-                         "habitat_type": habitat_type, "legal_regime": legal_regime, "construction_period": construction_period,
-                         "annexes": annexes, "equipment": equipment, "heating": heating, "hot_water": hot_water, "communication": communication, "destination": destination,
-                         "street_number": street_number, "street_name": street_name, "address_complement": address_complement, "building": building, "staircase": staircase, "door": door,
-                         "energy_min": energy_min or None, "energy_max": energy_max or None, "energy_year": energy_year},
-                    )
-                    if dpe_document is not None:
-                        sauvegarder_diagnostic_dpe(int(target), dpe_document.name, dpe_document.getvalue(), dpe_document.type or "application/pdf", dpe_expiration)
-                    st.success("Bien mis à jour.")
-                    st.rerun()
+                st.subheader("Modifier ou désactiver un bien")
+                target = st.selectbox(
+                    "Bien à gérer", existing.id.tolist(),
+                    format_func=lambda value: existing.loc[existing.id == value, "name"].iloc[0],
+                    key="property_to_edit",
+                )
+                row = existing[existing.id == target].iloc[0]
+                address_default = (
+                    "" if texte_ou_vide(row["numero_voie"]) and texte_ou_vide(row["voie"])
+                    else texte_ou_vide(row["address"])
+                )
+                with st.form("property_edit"):
+                    name = st.text_input("Nom", value=row["name"])
+                    c1, c2 = st.columns(2)
+                    prop_type = c1.selectbox("Type", ["Appartement", "Meublé", "Garage"],
+                                             index=["Appartement", "Meublé", "Garage"].index(row["property_type"]))
+                    address = c2.text_input("Adresse libre (facultative)", value=address_default)
+                    c3, c4, c5, c6 = st.columns(4)
+                    floor = c3.text_input("Étage", value=texte_ou_vide(row["floor"]))
+                    dpe_options = ["Non renseigné", "A", "B", "C", "D", "E", "F", "G"]
+                    dpe_value = texte_ou_vide(row["dpe"])
+                    dpe = c4.selectbox("Classe DPE", dpe_options, index=dpe_options.index(dpe_value) if dpe_value in dpe_options else 0)
+                    postal_code = c5.text_input("Code postal", value=texte_ou_vide(row["postal_code"]))
+                    city = c6.text_input("Ville", value=texte_ou_vide(row["city"]))
+                    surface = st.number_input("Surface (m²)", min_value=0.0, value=nombre_ou_zero(row["surface"]))
+                    rooms = st.number_input("Nombre de pièces", min_value=0.0, value=nombre_ou_zero(row["rooms"]), step=0.5)
+                    base_rent = st.number_input("Loyer de base hors charges (€)", min_value=0.0, value=nombre_ou_zero(row["base_rent"]), step=10.0)
+                    notes = st.text_area("Notes", value=texte_ou_vide(row["notes"]))
+                    fiscal_id = st.text_input("Identifiant fiscal du logement", value=texte_ou_vide(row["identifiant_fiscal"]))
+                    st.caption("Le numéro de voie, la voie et l'étage permettent d'identifier le logement. L'adresse libre est facultative.")
+                    a1, a2, a3 = st.columns(3)
+                    street_number = a1.text_input("Numéro de voie", value=texte_ou_vide(row["numero_voie"]))
+                    street_name = a2.text_input("Voie", value=texte_ou_vide(row["voie"]))
+                    address_complement = a3.text_input("Complément d'adresse", value=texte_ou_vide(row["complement_adresse"]))
+                    a4, a5, a6 = st.columns(3)
+                    building = a4.text_input("Bâtiment", value=texte_ou_vide(row["batiment"]))
+                    staircase = a5.text_input("Escalier", value=texte_ou_vide(row["escalier"]))
+                    door = a6.text_input("Porte / lot", value=texte_ou_vide(row["porte_lot"]))
+                    c7, c8, c9 = st.columns(3)
+                    habitat_options = ["Immeuble collectif", "Maison individuelle", "À compléter"]
+                    regime_options = ["Copropriété", "Mono-propriété", "À compléter"]
+                    construction_options = ["Avant 1949", "1949 à 1974", "1975 à 1989", "1990 à 2005", "Depuis 2006", "À compléter"]
+                    habitat_value = texte_ou_vide(row["type_habitat"])
+                    regime_value = texte_ou_vide(row["regime_juridique"])
+                    construction_value = texte_ou_vide(row["periode_construction"])
+                    habitat_type = c7.selectbox("Type d'habitat", habitat_options, index=habitat_options.index(habitat_value) if habitat_value in habitat_options else 2)
+                    legal_regime = c8.selectbox("Régime juridique", regime_options, index=regime_options.index(regime_value) if regime_value in regime_options else 2)
+                    construction_period = c9.selectbox("Période de construction", construction_options, index=construction_options.index(construction_value) if construction_value in construction_options else 5)
+                    annexes = st.text_area("Parties annexes", value=texte_ou_vide(row["parties_annexes"]))
+                    equipment = st.text_area("Équipements", value=texte_ou_vide(row["equipements"]))
+                    c10, c11 = st.columns(2)
+                    heating_options = ["Individuel électrique", "Individuel gaz", "Individuel autre", "Collectif", "Sans chauffage", "Autre / à préciser"]
+                    water_options = ["Individuelle électrique", "Individuelle gaz", "Individuelle autre", "Collective", "Sans eau chaude", "Autre / à préciser"]
+                    destination_options = ["Habitation principale", "Usage mixte professionnel et habitation", "Garage / stationnement", "Autre / à préciser"]
+                    heating_value = texte_ou_vide(row["chauffage"])
+                    water_value = texte_ou_vide(row["eau_chaude"])
+                    heating = c10.selectbox("Production de chauffage", heating_options, index=heating_options.index(heating_value) if heating_value in heating_options else 5)
+                    hot_water = c11.selectbox("Production d'eau chaude", water_options, index=water_options.index(water_value) if water_value in water_options else 5)
+                    communication = st.text_input("Accès TV / internet", value=texte_ou_vide(row["acces_communication"]))
+                    destination_value = texte_ou_vide(row["destination_locative"]) or "Habitation principale"
+                    destination = st.selectbox("Destination des locaux", destination_options, index=destination_options.index(destination_value) if destination_value in destination_options else 3)
+                    e1, e2, e3 = st.columns(3)
+                    energy_min = e1.number_input("Dépenses énergie min. (€)", min_value=0.0, value=nombre_ou_zero(row["depenses_energie_min"]), step=10.0)
+                    energy_max = e2.number_input("Dépenses énergie max. (€)", min_value=0.0, value=nombre_ou_zero(row["depenses_energie_max"]), step=10.0)
+                    energy_year = e3.number_input("Année de référence énergie", min_value=1900, max_value=2100, value=int(nombre_ou_zero(row["annee_reference_energie"]) or date.today().year))
+                    dpe_document = st.file_uploader("Remplacer le fichier DPE (PDF)", type=["pdf"], key=f"property_dpe_{target}")
+                    dpe_expiration = st.date_input("Expiration du DPE (facultative)", value=None, key=f"property_dpe_expiry_{target}")
+                    active = st.checkbox("Bien actif", value=bool(row["active"]))
+                    if st.form_submit_button("Enregistrer les modifications"):
+                        adresse_libre = address.strip()
+                        adresse_complete = adresse_libre or " ".join(
+                            partie.strip() for partie in (street_number, street_name) if partie.strip()
+                        )
+                        if not (adresse_libre or (street_number.strip() and street_name.strip())):
+                            st.warning("Renseignez le numéro et la voie, ou une adresse libre.")
+                            return
+                        execute(
+                            """UPDATE biens SET nom=:name,type_bien=:type,adresse=:address,etage=:floor,dpe=:dpe,loyer_base=:base_rent,
+                               code_postal=:postal_code,ville=:city,nombre_pieces=:rooms,surface=:surface,notes=:notes,actif=:active,
+                               identifiant_fiscal=:fiscal_id,type_habitat=:habitat_type,regime_juridique=:legal_regime,periode_construction=:construction_period,
+                               parties_annexes=:annexes,equipements=:equipment,chauffage=:heating,eau_chaude=:hot_water,acces_communication=:communication,destination_locative=:destination,
+                               numero_voie=:street_number,voie=:street_name,complement_adresse=:address_complement,batiment=:building,escalier=:staircase,porte_lot=:door,depenses_energie_min=:energy_min,depenses_energie_max=:energy_max,annee_reference_energie=:energy_year
+                               WHERE id=:id""",
+                            {"id": int(target), "name": name, "type": prop_type, "address": adresse_complete, "floor": floor, "dpe": None if dpe == "Non renseigné" else dpe, "base_rent": base_rent or None,
+                             "postal_code": postal_code, "city": city, "rooms": rooms or None,
+                             "surface": surface or None, "notes": notes, "active": active, "fiscal_id": fiscal_id,
+                             "habitat_type": habitat_type, "legal_regime": legal_regime, "construction_period": construction_period,
+                             "annexes": annexes, "equipment": equipment, "heating": heating, "hot_water": hot_water, "communication": communication, "destination": destination,
+                             "street_number": street_number, "street_name": street_name, "address_complement": address_complement, "building": building, "staircase": staircase, "door": door,
+                             "energy_min": energy_min or None, "energy_max": energy_max or None, "energy_year": energy_year},
+                        )
+                        if dpe_document is not None:
+                            sauvegarder_diagnostic_dpe(int(target), dpe_document.name, dpe_document.getvalue(), dpe_document.type or "application/pdf", dpe_expiration)
+                        st.success("Bien mis à jour.")
+                        st.rerun()
 
-            dpe_enregistre = diagnostic_dpe(int(target))
-            if not dpe_enregistre.empty:
-                dpe_row = dpe_enregistre.iloc[0]
-                st.caption(f"DPE enregistré : {dpe_row['nom_fichier']} — stockage : {dpe_row['chemin_fichier']}")
-                st.download_button("Télécharger le DPE enregistré", data=dpe_row["contenu"], file_name=dpe_row["nom_fichier"], mime=dpe_row["mime_type"] or "application/pdf")
+                dpe_enregistre = diagnostic_dpe(int(target))
+                if not dpe_enregistre.empty:
+                    dpe_row = dpe_enregistre.iloc[0]
+                    st.caption(f"DPE enregistré : {dpe_row['nom_fichier']} — stockage : {dpe_row['chemin_fichier']}")
+                    st.download_button("Télécharger le DPE enregistré", data=dpe_row["contenu"], file_name=dpe_row["nom_fichier"], mime=dpe_row["mime_type"] or "application/pdf")
 
 
 def tenants() -> None:
