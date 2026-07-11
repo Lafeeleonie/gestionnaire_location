@@ -17,7 +17,7 @@ from metier.database import (
 from metier.bail import AnnexData, calculer_premiere_echeance_prorata, generate_lease_document
 from metier.documents import sauvegarder_document_locatif, sauvegarder_releve_bancaire
 from metier.quittances import make_receipt, make_revision_letter
-from metier.rapprochement import identifiant_transaction, lire_dates, lire_operations_positives, normalise, proposition_bail
+from metier.rapprochement import est_virement_caf, identifiant_transaction, lire_dates, lire_operations_positives, normalise, proposition_bail, repartition_caf_collective
 from metier.releves_bancaires import lire_releve_csv, premier_jour_mois
 from metier.revision_loyer import ZONES_IRL, calculer_loyer_revise, en_date, verifier_revision
 from metier.suivi import enrichir_suivi_mensuel
@@ -397,6 +397,7 @@ def tenants() -> None:
             c5, c6 = st.columns(2)
             birth_date = c5.date_input("Date de naissance", value=None, min_value=date(1900, 1, 1), max_value=date.today())
             birth_country = c6.text_input("Pays de naissance")
+            caf_monthly_amount = st.number_input("Montant mensuel CAF versé au bailleur (€)", min_value=0.0, step=10.0)
             address = st.text_input("Adresse actuelle")
             notes = st.text_area("Notes")
             identity_file = st.file_uploader("Carte nationale d'identité (CNI)", type=["pdf", "png", "jpg", "jpeg"], key="tenant_identity_new")
@@ -405,10 +406,10 @@ def tenants() -> None:
                     st.warning("Le prénom et le nom sont obligatoires.")
                 else:
                     tenant_id = execute_insert_id(
-                        """INSERT INTO locataires (prenom,nom,date_naissance,pays_naissance,email,telephone,adresse_actuelle,notes)
-                           VALUES (:first_name,:last_name,:birth_date,:birth_country,:email,:phone,:address,:notes)""",
+                        """INSERT INTO locataires (prenom,nom,date_naissance,pays_naissance,montant_caf_mensuel,email,telephone,adresse_actuelle,notes)
+                           VALUES (:first_name,:last_name,:birth_date,:birth_country,:caf_monthly_amount,:email,:phone,:address,:notes)""",
                         {"first_name": first_name, "last_name": last_name, "email": email, "phone": phone,
-                         "birth_date": birth_date, "birth_country": birth_country, "address": address, "notes": notes},
+                         "birth_date": birth_date, "birth_country": birth_country, "caf_monthly_amount": caf_monthly_amount or None, "address": address, "notes": notes},
                     )
                     if identity_file is not None:
                         extension = Path(identity_file.name).suffix.lower()
@@ -439,16 +440,17 @@ def tenants() -> None:
                 c5, c6 = st.columns(2)
                 birth_date = c5.date_input("Date de naissance", value=None if pd.isna(row["birth_date"]) else row["birth_date"], min_value=date(1900, 1, 1), max_value=date.today())
                 birth_country = c6.text_input("Pays de naissance", value=texte_ou_vide(row["birth_country"]))
+                caf_monthly_amount = st.number_input("Montant mensuel CAF versé au bailleur (€)", min_value=0.0, value=nombre_ou_zero(row["caf_monthly_amount"]), step=10.0)
                 address = st.text_input("Adresse actuelle", value=texte_ou_vide(row["current_address"]))
                 notes = st.text_area("Notes", value=texte_ou_vide(row["notes"]))
                 identity_file = st.file_uploader("Remplacer la CNI", type=["pdf", "png", "jpg", "jpeg"], key=f"tenant_identity_{target}")
                 active = st.checkbox("Locataire actif", value=bool(row["active"]))
                 if st.form_submit_button("Enregistrer les modifications"):
                     execute(
-                        """UPDATE locataires SET prenom=:first_name,nom=:last_name,date_naissance=:birth_date,pays_naissance=:birth_country,email=:email,
+                        """UPDATE locataires SET prenom=:first_name,nom=:last_name,date_naissance=:birth_date,pays_naissance=:birth_country,montant_caf_mensuel=:caf_monthly_amount,email=:email,
                            telephone=:phone,adresse_actuelle=:address,notes=:notes,actif=:active WHERE id=:id""",
                         {"id": int(target), "first_name": first_name, "last_name": last_name, "email": email,
-                         "birth_date": birth_date, "birth_country": birth_country, "phone": phone, "address": address, "notes": notes, "active": active},
+                         "birth_date": birth_date, "birth_country": birth_country, "caf_monthly_amount": caf_monthly_amount or None, "phone": phone, "address": address, "notes": notes, "active": active},
                     )
                     if identity_file is not None:
                         extension = Path(identity_file.name).suffix.lower()
@@ -838,6 +840,8 @@ def import_bank() -> None:
                 len(staged), float(staged.amount.sum()), ", ".join(columns),
             )
             st.caption(f"Relevé enregistré : {chemin_relatif} — période lue du {debut.strftime('%d/%m/%Y')} au {fin.strftime('%d/%m/%Y')}.")
+            if staged.attrs.get("lignes_filtrees", 0):
+                st.caption(f"{staged.attrs['lignes_filtrees']} ligne(s) hors rapprochement ont été filtrées automatiquement (prêts, frais, abonnements, Optimex, Engie, arrêtés de compte et assurances).")
             if staged.empty:
                 st.warning("Le relevé est enregistré, mais aucun crédit positif n'a été lu. Vérifiez la colonne montant : les données brutes restent consultables dans l'onglet « Relevés enregistrés ».")
                 return
@@ -851,14 +855,17 @@ def import_bank() -> None:
             labels = {0: "— Ne pas importer —"}
             for _, lease in leases_df.iterrows():
                 labels[int(lease.id)] = f"{lease.property_name} — {lease.first_name} {lease.last_name} ({euro(lease.due_amount)})"
+            if "caf_monthly_amount" in leases_df and (leases_df["caf_monthly_amount"].fillna(0).astype(float) > 0).any():
+                labels[-1] = "CAF collectif — répartir automatiquement"
             mois_disponibles = sorted({premier_jour_mois(value) for value in dates_operations})
 
             st.subheader("Validation des rapprochements")
             st.caption("Le mois proposé pour chaque ligne provient de la date lue dans le relevé. Vous pouvez le modifier avant l'import.")
             with st.form("bank_import", enter_to_submit=False):
-                assignments, covered_months, sources = {}, {}, {}
+                assignments, covered_months, sources, caf_allocations = {}, {}, {}, {}
                 for row_index, row in staged.iterrows():
-                    proposed = proposition_bail(row, leases_df)
+                    caf_allocations[row_index] = repartition_caf_collective(row, leases_df)
+                    proposed = -1 if caf_allocations[row_index] else proposition_bail(row, leases_df)
                     a, b, c, d, e, f = st.columns([1.1, 3.0, 1.0, 2.6, 1.7, 1.2])
                     a.write(row.date.strftime("%d/%m/%Y"))
                     b.write(str(row.reference)[:90])
@@ -866,7 +873,7 @@ def import_bank() -> None:
                     assignments[row_index] = d.selectbox("Affectation", list(labels), index=list(labels).index(proposed), format_func=labels.get, key=f"assignment_{row_index}", label_visibility="collapsed")
                     default_month = premier_jour_mois(row.date)
                     covered_months[row_index] = e.selectbox("Mois concerné", mois_disponibles, index=mois_disponibles.index(default_month), format_func=month_label, key=f"covered_month_{row_index}", label_visibility="collapsed")
-                    sources[row_index] = f.selectbox("Source", ["Locataire", "CAF", "Autre"], key=f"source_{row_index}", label_visibility="collapsed")
+                    sources[row_index] = f.selectbox("Source", ["Locataire", "CAF", "Autre"], index=1 if caf_allocations[row_index] else 0, key=f"source_{row_index}", label_visibility="collapsed")
                 if st.form_submit_button("Importer les lignes sélectionnées", type="primary"):
                     added = 0
                     for row_index, lease_id in assignments.items():
@@ -874,6 +881,17 @@ def import_bank() -> None:
                             continue
                         row = staged.loc[row_index]
                         transaction_id = identifiant_transaction(row)
+                        if lease_id == -1:
+                            for caf_bail_id, caf_amount in caf_allocations[row_index]:
+                                caf_transaction_id = f"{transaction_id}-caf-{caf_bail_id}"
+                                if not scalar("SELECT COUNT(*) FROM paiements WHERE identifiant_transaction=:id", {"id": caf_transaction_id}):
+                                    execute("""INSERT INTO paiements (bail_id,date_paiement,montant,origine_paiement,reference,identifiant_transaction,mois_concerne)
+                                               VALUES (:lease,:payment_date,:amount,'CAF',:reference,:transaction_id,:month)""",
+                                            {"lease": caf_bail_id, "payment_date": row.date, "amount": caf_amount,
+                                             "reference": f"{row.reference} — répartition CAF", "transaction_id": caf_transaction_id,
+                                             "month": covered_months[row_index]})
+                                    added += 1
+                            continue
                         if not scalar("SELECT COUNT(*) FROM paiements WHERE identifiant_transaction=:id", {"id": transaction_id}):
                             execute(
                                 """INSERT INTO paiements (bail_id,date_paiement,montant,origine_paiement,reference,identifiant_transaction,mois_concerne)
@@ -916,6 +934,8 @@ def import_bank() -> None:
                         description_col = c2.selectbox("Colonne libellé", columns, index=columns.index(guessed_saved(["libelle", "description", "operation", "motif"])), key=f"saved_description_{selected_id}")
                         amount_col = c3.selectbox("Colonne montant", columns, index=columns.index(guessed_saved(["montant", "credit", "amount", "somme"])), key=f"saved_amount_{selected_id}")
                         staged = lire_operations_positives(raw, date_col, description_col, amount_col)
+                        if staged.attrs.get("lignes_filtrees", 0):
+                            st.caption(f"{staged.attrs['lignes_filtrees']} ligne(s) ont été filtrées automatiquement.")
                         if staged.empty:
                             st.warning("Aucun crédit positif lisible avec les colonnes sélectionnées.")
                         else:
@@ -926,12 +946,15 @@ def import_bank() -> None:
                                 labels = {0: "— Ne pas importer —"}
                                 for _, lease in leases_df.iterrows():
                                     labels[int(lease.id)] = f"{lease.property_name} — {lease.first_name} {lease.last_name} ({euro(lease.due_amount)})"
+                                if "caf_monthly_amount" in leases_df and (leases_df["caf_monthly_amount"].fillna(0).astype(float) > 0).any():
+                                    labels[-1] = "CAF collectif — répartir automatiquement"
                                 mois_disponibles = sorted({premier_jour_mois(value) for value in staged.date.tolist()})
                                 st.caption("Les doublons sont ignorés. Les mois proposés viennent de la date de chaque opération.")
                                 with st.form(f"bank_reconciliation_saved_{selected_id}", enter_to_submit=False):
-                                    assignments, covered_months, sources = {}, {}, {}
+                                    assignments, covered_months, sources, caf_allocations = {}, {}, {}, {}
                                     for row_index, row in staged.iterrows():
-                                        proposed = proposition_bail(row, leases_df)
+                                        caf_allocations[row_index] = repartition_caf_collective(row, leases_df)
+                                        proposed = -1 if caf_allocations[row_index] else proposition_bail(row, leases_df)
                                         a, b, c, d, e, f = st.columns([1.1, 3.0, 1.0, 2.6, 1.7, 1.2])
                                         a.write(row.date.strftime("%d/%m/%Y"))
                                         b.write(str(row.reference)[:90])
@@ -939,7 +962,7 @@ def import_bank() -> None:
                                         assignments[row_index] = d.selectbox("Affectation", list(labels), index=list(labels).index(proposed), format_func=labels.get, key=f"saved_assignment_{selected_id}_{row_index}", label_visibility="collapsed")
                                         default_month = premier_jour_mois(row.date)
                                         covered_months[row_index] = e.selectbox("Mois concerné", mois_disponibles, index=mois_disponibles.index(default_month), format_func=month_label, key=f"saved_month_{selected_id}_{row_index}", label_visibility="collapsed")
-                                        sources[row_index] = f.selectbox("Source", ["Locataire", "CAF", "Autre"], key=f"saved_source_{selected_id}_{row_index}", label_visibility="collapsed")
+                                        sources[row_index] = f.selectbox("Source", ["Locataire", "CAF", "Autre"], index=1 if caf_allocations[row_index] else 0, key=f"saved_source_{selected_id}_{row_index}", label_visibility="collapsed")
                                     if st.form_submit_button("Importer les lignes sélectionnées", type="primary"):
                                         added = 0
                                         for row_index, lease_id in assignments.items():
@@ -947,6 +970,17 @@ def import_bank() -> None:
                                                 continue
                                             row = staged.loc[row_index]
                                             transaction_id = identifiant_transaction(row)
+                                            if lease_id == -1:
+                                                for caf_bail_id, caf_amount in caf_allocations[row_index]:
+                                                    caf_transaction_id = f"{transaction_id}-caf-{caf_bail_id}"
+                                                    if not scalar("SELECT COUNT(*) FROM paiements WHERE identifiant_transaction=:id", {"id": caf_transaction_id}):
+                                                        execute("""INSERT INTO paiements (bail_id,date_paiement,montant,origine_paiement,reference,identifiant_transaction,mois_concerne)
+                                                                   VALUES (:lease,:payment_date,:amount,'CAF',:reference,:transaction_id,:month)""",
+                                                                {"lease": caf_bail_id, "payment_date": row.date, "amount": caf_amount,
+                                                                 "reference": f"{row.reference} — répartition CAF", "transaction_id": caf_transaction_id,
+                                                                 "month": covered_months[row_index]})
+                                                        added += 1
+                                                continue
                                             if not scalar("SELECT COUNT(*) FROM paiements WHERE identifiant_transaction=:id", {"id": transaction_id}):
                                                 execute(
                                                     """INSERT INTO paiements (bail_id,date_paiement,montant,origine_paiement,reference,identifiant_transaction,mois_concerne)

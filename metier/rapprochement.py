@@ -5,6 +5,11 @@ import unicodedata
 
 import pandas as pd
 
+FILTRES_RAPPROCHEMENT_AUTOMATIQUES = (
+    "ech pret", "echeance pret", "frais", "abonnement", "optimex", "engie",
+    "arrete de compte", "assurance", "assurances",
+)
+
 
 def normalise(value: object) -> str:
     return "".join(
@@ -38,6 +43,11 @@ def lire_montants(values: pd.Series) -> pd.Series:
     return pd.to_numeric(values.map(normaliser_montant), errors="coerce")
 
 
+def est_operation_filtre(reference: object) -> bool:
+    libelle = normalise(reference)
+    return any(motif in libelle for motif in FILTRES_RAPPROCHEMENT_AUTOMATIQUES)
+
+
 def lire_operations_positives(raw: pd.DataFrame, date_col: str, description_col: str, amount_col: str) -> pd.DataFrame:
     """Normalise les trois colonnes choisies et conserve uniquement les crédits."""
     operations = raw[[date_col, description_col, amount_col]].copy()
@@ -45,7 +55,11 @@ def lire_operations_positives(raw: pd.DataFrame, date_col: str, description_col:
     operations["date"] = lire_dates(operations["date"]).dt.date
     operations["amount"] = lire_montants(operations["amount"])
     operations = operations.dropna(subset=["date", "amount"])
-    return operations[operations.amount > 0].copy()
+    operations = operations[operations.amount > 0].copy()
+    mask = operations.reference.map(est_operation_filtre)
+    resultat = operations[~mask].copy()
+    resultat.attrs["lignes_filtrees"] = int(mask.sum())
+    return resultat
 
 
 def proposition_bail(operation: pd.Series, baux: pd.DataFrame) -> int:
@@ -58,6 +72,28 @@ def proposition_bail(operation: pd.Series, baux: pd.DataFrame) -> int:
         scores.append((int(nom_present) * 10 + int(montant_identique), int(bail.id)))
     score, bail_id = max(scores)
     return bail_id if score else 0
+
+
+def est_virement_caf(operation: pd.Series) -> bool:
+    return "caf" in normalise(operation.reference)
+
+
+def repartition_caf_collective(operation: pd.Series, baux: pd.DataFrame) -> list[tuple[int, float]]:
+    """Répartit un virement CAF global au prorata des aides mensuelles déclarées."""
+    if not est_virement_caf(operation):
+        return []
+    eligibles = [(int(row["id"]), float(row.get("caf_monthly_amount", 0) or 0)) for _, row in baux.iterrows()
+                 if not pd.isna(row.get("caf_monthly_amount", 0)) and float(row.get("caf_monthly_amount", 0) or 0) > 0]
+    total = sum(amount for _, amount in eligibles)
+    if not total:
+        return []
+    facteur = float(operation.amount) / total
+    repartition = [(bail_id, round(amount * facteur, 2)) for bail_id, amount in eligibles]
+    ecart = round(float(operation.amount) - sum(amount for _, amount in repartition), 2)
+    if ecart:
+        bail_id, amount = repartition[-1]
+        repartition[-1] = (bail_id, round(amount + ecart, 2))
+    return repartition
 
 
 def identifiant_transaction(operation: pd.Series) -> str:

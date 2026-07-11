@@ -77,6 +77,7 @@ def _migrer_noms_anglophones(conn) -> None:
         ("biens", "annee_reference_energie", "SMALLINT NULL AFTER depenses_energie_max"),
         ("locataires", "date_naissance", "DATE NULL AFTER nom"),
         ("locataires", "pays_naissance", "VARCHAR(100) NULL AFTER date_naissance"),
+        ("locataires", "montant_caf_mensuel", "DECIMAL(10,2) NULL AFTER pays_naissance"),
         ("baux", "date_signature", "DATE NULL AFTER date_debut"),
         ("baux", "mode_charges", "VARCHAR(80) NULL AFTER charges_mensuelles"),
         ("baux", "periodicite_paiement", "VARCHAR(40) NULL AFTER jour_paiement"),
@@ -140,7 +141,7 @@ def initialise_database() -> None:
         """CREATE TABLE IF NOT EXISTS locataires (
             id INT AUTO_INCREMENT PRIMARY KEY,
             prenom VARCHAR(100) NOT NULL, nom VARCHAR(100) NOT NULL,
-            date_naissance DATE NULL, pays_naissance VARCHAR(100) NULL,
+            date_naissance DATE NULL, pays_naissance VARCHAR(100) NULL, montant_caf_mensuel DECIMAL(10,2) NULL,
             email VARCHAR(150), telephone VARCHAR(50),
             adresse_actuelle VARCHAR(255), notes TEXT,
             actif BOOLEAN NOT NULL DEFAULT TRUE,
@@ -307,7 +308,7 @@ def property_options(active_only: bool = False) -> pd.DataFrame:
 
 def tenant_options(active_only: bool = False) -> pd.DataFrame:
     clause = "WHERE actif = TRUE" if active_only else ""
-    return query(f"SELECT id, prenom AS first_name, nom AS last_name, date_naissance AS birth_date, pays_naissance AS birth_country, email, telephone AS phone, adresse_actuelle AS current_address, notes, actif AS active FROM locataires {clause} ORDER BY nom, prenom")
+    return query(f"SELECT id, prenom AS first_name, nom AS last_name, date_naissance AS birth_date, pays_naissance AS birth_country, montant_caf_mensuel AS caf_monthly_amount, email, telephone AS phone, adresse_actuelle AS current_address, notes, actif AS active FROM locataires {clause} ORDER BY nom, prenom")
 
 
 def leases_for_month(month: date) -> pd.DataFrame:
@@ -315,7 +316,7 @@ def leases_for_month(month: date) -> pd.DataFrame:
         """SELECT l.id, l.locataire_id, l.loyer_mensuel AS monthly_rent, l.charges_mensuelles AS monthly_charges,
                   l.jour_paiement AS payment_day, l.date_debut AS start_date, l.date_fin AS end_date,
                   p.nom AS property_name, p.type_bien AS property_type, p.adresse AS address,
-                  t.prenom AS first_name, t.nom AS last_name, t.email, t.telephone AS phone,
+                  t.prenom AS first_name, t.nom AS last_name, t.montant_caf_mensuel AS caf_monthly_amount, t.email, t.telephone AS phone,
                   (l.loyer_mensuel + l.charges_mensuelles) AS due_amount,
                   COALESCE((SELECT SUM(pa.montant) FROM paiements pa
                     WHERE pa.bail_id = l.id AND pa.mois_concerne = :month), 0) AS paid_amount
@@ -341,7 +342,7 @@ def active_leases() -> pd.DataFrame:
                   p.surface, p.nombre_pieces AS rooms, p.identifiant_fiscal, p.type_habitat,
                   p.regime_juridique, p.periode_construction, p.parties_annexes, p.equipements, p.chauffage,
                   p.eau_chaude, p.acces_communication, p.destination_locative, p.depenses_energie_min, p.depenses_energie_max, p.annee_reference_energie,
-                  t.prenom AS first_name, t.nom AS last_name, t.email, t.telephone AS phone,
+                  t.prenom AS first_name, t.nom AS last_name, t.montant_caf_mensuel AS caf_monthly_amount, t.email, t.telephone AS phone,
                   (l.loyer_mensuel + l.charges_mensuelles) AS due_amount
            FROM baux l JOIN biens p ON p.id=l.bien_id JOIN locataires t ON t.id=l.locataire_id
            WHERE l.actif=TRUE ORDER BY p.nom, t.nom"""

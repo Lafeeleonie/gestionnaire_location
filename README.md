@@ -16,6 +16,8 @@ Application Streamlit en français pour piloter un parc locatif : appartements n
 - Enregistrement manuel des règlements locataires, CAF ou autres.
 - Import de relevés bancaires CSV, proposition de rapprochement, affectation automatique par mois de l'opération (modifiable ligne par ligne), validation manuelle et détection de doublons.
 - Un relevé bancaire enregistré peut être rouvert pour poursuivre ou reprendre son rapprochement, sans nouveau téléversement.
+- Les échéances de prêt, frais, abonnements, Optimex, Engie, arrêtés de compte et assurances sont automatiquement exclus des opérations proposées au rapprochement.
+- Le montant CAF mensuel déclaré sur chaque locataire permet de détecter les virements CAF collectifs et de les répartir automatiquement entre les baux concernés, au prorata en cas d'écart.
 - Quittances PDF proposées seulement pour les mois réglés intégralement.
 - Fiche SCI : dénomination, siège social, SIREN/SIRET, capital, RCS et coordonnées, reportés sur les quittances.
 - Navigation par menu vertical ; la page courante est conservée dans l'URL après un rechargement.
