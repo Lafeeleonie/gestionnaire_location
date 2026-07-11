@@ -1,1 +1,2 @@
 Ne jamais lancer streamlit d'ici.
+Tiens a jour le .gitignore / readme mais ne commit/push pas.

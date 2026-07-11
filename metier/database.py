@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import os
+import re
+from pathlib import Path
 from datetime import date
 from functools import lru_cache
 
@@ -88,6 +90,7 @@ def _migrer_noms_anglophones(conn) -> None:
         ("baux", "justification_complement", "TEXT NULL AFTER complement_loyer"),
         ("parametres_sci", "nature_sci", "VARCHAR(30) NULL AFTER forme_juridique"),
         ("parametres_sci", "representant_legal", "VARCHAR(180) NULL AFTER nature_sci"),
+        ("diagnostics_logement", "chemin_fichier", "VARCHAR(500) NULL AFTER nom_fichier"),
         ("baux", "clause_revision_loyer", "BOOLEAN NOT NULL DEFAULT FALSE AFTER reference_caf"),
         ("baux", "date_revision_loyer", "DATE NULL AFTER clause_revision_loyer"),
         ("baux", "date_dernier_renouvellement", "DATE NULL AFTER date_revision_loyer"),
@@ -216,6 +219,14 @@ def initialise_database() -> None:
             pdf LONGBLOB NOT NULL, rapport_controle TEXT, genere_le TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             CONSTRAINT fk_archive_bail FOREIGN KEY (bail_id) REFERENCES baux(id)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+        """CREATE TABLE IF NOT EXISTS diagnostics_logement (
+            id INT AUTO_INCREMENT PRIMARY KEY, bien_id INT NOT NULL,
+            type_diagnostic VARCHAR(50) NOT NULL, nom_fichier VARCHAR(255) NOT NULL,
+            chemin_fichier VARCHAR(500), contenu LONGBLOB NOT NULL, mime_type VARCHAR(100), date_expiration DATE NULL,
+            depose_le TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE KEY uq_diagnostic_bien (bien_id,type_diagnostic),
+            CONSTRAINT fk_diagnostic_bien FOREIGN KEY (bien_id) REFERENCES biens(id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
     ]
     with get_engine().begin() as conn:
         _migrer_noms_anglophones(conn)
@@ -237,6 +248,12 @@ def query(sql: str, params: dict | None = None) -> pd.DataFrame:
 def execute(sql: str, params: dict | None = None) -> None:
     with get_engine().begin() as conn:
         conn.execute(text(sql), params or {})
+
+
+def execute_insert_id(sql: str, params: dict | None = None) -> int:
+    with get_engine().begin() as conn:
+        result = conn.execute(text(sql), params or {})
+        return int(result.lastrowid)
 
 
 def scalar(sql: str, params: dict | None = None):
@@ -382,3 +399,21 @@ def archiver_bail_final(bail_id: int, version_juridique: str, mode: str, hash_co
            VALUES (:bail_id,:version,:mode,:hash,:pdf,:report)""",
         {"bail_id": bail_id, "version": version_juridique, "mode": mode, "hash": hash_contenu, "pdf": pdf, "report": str(rapport)},
     )
+
+
+def sauvegarder_diagnostic_dpe(bien_id: int, nom_fichier: str, contenu: bytes, mime_type: str, date_expiration=None) -> None:
+    dossier = Path(__file__).resolve().parents[1] / "data" / "diagnostics"
+    dossier.mkdir(parents=True, exist_ok=True)
+    nom_securise = re.sub(r"[^a-zA-Z0-9._-]", "_", nom_fichier)
+    chemin = dossier / f"bien_{bien_id}_dpe_{nom_securise}"
+    chemin.write_bytes(contenu)
+    execute(
+        """INSERT INTO diagnostics_logement (bien_id,type_diagnostic,nom_fichier,chemin_fichier,contenu,mime_type,date_expiration)
+           VALUES (:bien_id,'DPE',:nom,:chemin,:contenu,:mime,:expiration)
+           ON DUPLICATE KEY UPDATE nom_fichier=VALUES(nom_fichier),chemin_fichier=VALUES(chemin_fichier),contenu=VALUES(contenu),mime_type=VALUES(mime_type),date_expiration=VALUES(date_expiration),depose_le=CURRENT_TIMESTAMP""",
+        {"bien_id": bien_id, "nom": nom_fichier, "chemin": str(chemin.relative_to(Path(__file__).resolve().parents[1])), "contenu": contenu, "mime": mime_type, "expiration": date_expiration},
+    )
+
+
+def diagnostic_dpe(bien_id: int) -> pd.DataFrame:
+    return query("SELECT nom_fichier,chemin_fichier,mime_type,date_expiration,contenu FROM diagnostics_logement WHERE bien_id=:bien_id AND type_diagnostic='DPE'", {"bien_id": bien_id})

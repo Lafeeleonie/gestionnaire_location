@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date
+from calendar import monthrange
+from decimal import Decimal, ROUND_HALF_UP
 from hashlib import sha256
 from io import BytesIO
 import math
@@ -194,6 +196,14 @@ def format_number(value: float | None) -> str:
 
 def format_euro(value: float | None) -> str:
     return f"{float(value or 0):,.2f} €".replace(",", " ").replace(".", ",")
+
+
+def calculer_premiere_echeance_prorata(date_entree: date, loyer: float, charges: float) -> float:
+    """Calcule l'échéance du mois d'entrée, au prorata des jours d'occupation."""
+    jours_mois = monthrange(date_entree.year, date_entree.month)[1]
+    jours_occuper = jours_mois - date_entree.day + 1
+    total = Decimal(str(loyer)) + Decimal(str(charges))
+    return float((total * Decimal(jours_occuper) / Decimal(jours_mois)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
 
 
 def format_address(property_data: PropertyData) -> str:

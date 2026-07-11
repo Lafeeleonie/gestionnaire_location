@@ -5,6 +5,8 @@ __pycache__/
 .env
 .streamlit/secrets.toml
 exports/
+data/diagnostics/
 *.xlsx
 *.csv
 .agents\skills/developing-with-streamlit/
+
