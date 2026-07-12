@@ -310,6 +310,16 @@ def scalar(sql: str, params: dict | None = None):
         return conn.execute(text(sql), params or {}).scalar()
 
 
+def transaction_deja_importee(identifiant: str) -> bool:
+    """Indique si une opération bancaire, y compris une CAF répartie, existe déjà."""
+    return bool(scalar(
+        """SELECT COUNT(*) FROM paiements
+           WHERE identifiant_transaction=:identifiant
+              OR identifiant_transaction LIKE CONCAT(:identifiant, '-caf-%')""",
+        {"identifiant": identifiant},
+    ))
+
+
 def first_day(value: date) -> date:
     return value.replace(day=1)
 

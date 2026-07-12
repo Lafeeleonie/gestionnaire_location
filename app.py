@@ -11,7 +11,7 @@ import pandas as pd
 import streamlit as st
 
 from metier.database import (
-    active_leases, ajuster_allocations_caf, allocations_caf_mensuelles, comptes_locatifs, creer_echeances_locatives, diagnostic_dpe, ecritures_compte_bail, execute, execute_insert_id, first_day, historique_baux, initialise_database, leases_for_month, montant_caf_bancaire,
+    active_leases, ajuster_allocations_caf, allocations_caf_mensuelles, comptes_locatifs, creer_echeances_locatives, diagnostic_dpe, ecritures_compte_bail, execute, execute_insert_id, first_day, historique_baux, initialise_database, leases_for_month, montant_caf_bancaire, transaction_deja_importee,
     appliquer_revision_loyer, enregistrer_revision_loyer, historique_revisions_loyer, indices_irl,
     annexes_du_bail, archiver_bail_final, dernier_indice_irl, marquer_lettre_preparee, organisation, property_options, query, sauvegarder_annexe_bail, sauvegarder_diagnostic_dpe, sauvegarder_organisation, scalar, terminer_bail, tenant_options, enregistrer_document_locataire, enregistrer_document_locatif, documents_du_locataire, enregistrer_releve_bancaire, releves_bancaires_enregistres,
 )
@@ -1019,20 +1019,22 @@ def import_bank() -> None:
             mois_disponibles = sorted({premier_jour_mois(value) for value in dates_operations})
 
             st.subheader("Validation des rapprochements")
-            st.caption("Le mois proposé pour chaque ligne provient de la date lue dans le relevé. Vous pouvez le modifier avant l'import.")
+            st.caption("Le mois proposé pour chaque ligne provient de la date lue dans le relevé. Les opérations déjà présentes sont signalées et verrouillées.")
             with st.form("bank_import", enter_to_submit=False):
                 assignments, covered_months, sources, caf_allocations = {}, {}, {}, {}
                 for row_index, row in staged.iterrows():
+                    already_imported = transaction_deja_importee(identifiant_transaction(row))
                     caf_allocations[row_index] = repartition_caf_collective(row, leases_df)
                     proposed = -1 if caf_allocations[row_index] else proposition_bail(row, leases_df)
-                    a, b, c, d, e, f = st.columns([1.1, 3.0, 1.0, 2.6, 1.7, 1.2])
+                    a, b, c, d, e, f, g = st.columns([1.1, 3.0, 1.0, 2.6, 1.7, 1.2, 1.4])
                     a.write(row.date.strftime("%d/%m/%Y"))
                     b.write(str(row.reference)[:90])
                     c.write(euro(row.amount))
-                    assignments[row_index] = d.selectbox("Affectation", list(labels), index=list(labels).index(proposed), format_func=labels.get, key=f"assignment_{row_index}", label_visibility="collapsed")
+                    assignments[row_index] = d.selectbox("Affectation", list(labels), index=list(labels).index(0 if already_imported else proposed), format_func=labels.get, key=f"assignment_{row_index}", label_visibility="collapsed", disabled=already_imported)
                     default_month = premier_jour_mois(row.date)
-                    covered_months[row_index] = e.selectbox("Mois concerné", mois_disponibles, index=mois_disponibles.index(default_month), format_func=month_label, key=f"covered_month_{row_index}", label_visibility="collapsed")
-                    sources[row_index] = f.selectbox("Source", ["Locataire", "CAF", "Autre"], index=1 if caf_allocations[row_index] else 0, key=f"source_{row_index}", label_visibility="collapsed")
+                    covered_months[row_index] = e.selectbox("Mois concerné", mois_disponibles, index=mois_disponibles.index(default_month), format_func=month_label, key=f"covered_month_{row_index}", label_visibility="collapsed", disabled=already_imported)
+                    sources[row_index] = f.selectbox("Source", ["Locataire", "CAF", "Autre"], index=1 if caf_allocations[row_index] else 0, key=f"source_{row_index}", label_visibility="collapsed", disabled=already_imported)
+                    g.caption("Déjà importé" if already_imported else "À importer")
                 if st.form_submit_button("Importer les lignes sélectionnées", type="primary"):
                     added = 0
                     for row_index, lease_id in assignments.items():
@@ -1040,6 +1042,8 @@ def import_bank() -> None:
                             continue
                         row = staged.loc[row_index]
                         transaction_id = identifiant_transaction(row)
+                        if transaction_deja_importee(transaction_id):
+                            continue
                         if lease_id == -1:
                             for caf_bail_id, caf_amount in caf_allocations[row_index]:
                                 caf_transaction_id = f"{transaction_id}-caf-{caf_bail_id}"
@@ -1108,20 +1112,22 @@ def import_bank() -> None:
                                 if "caf_monthly_amount" in leases_df and (leases_df["caf_monthly_amount"].fillna(0).astype(float) > 0).any():
                                     labels[-1] = "CAF collectif — répartir automatiquement"
                                 mois_disponibles = sorted({premier_jour_mois(value) for value in staged.date.tolist()})
-                                st.caption("Les doublons sont ignorés. Les mois proposés viennent de la date de chaque opération.")
+                                st.caption("Les doublons sont signalés comme déjà importés et verrouillés. Les mois proposés viennent de la date de chaque opération.")
                                 with st.form(f"bank_reconciliation_saved_{selected_id}", enter_to_submit=False):
                                     assignments, covered_months, sources, caf_allocations = {}, {}, {}, {}
                                     for row_index, row in staged.iterrows():
+                                        already_imported = transaction_deja_importee(identifiant_transaction(row))
                                         caf_allocations[row_index] = repartition_caf_collective(row, leases_df)
                                         proposed = -1 if caf_allocations[row_index] else proposition_bail(row, leases_df)
-                                        a, b, c, d, e, f = st.columns([1.1, 3.0, 1.0, 2.6, 1.7, 1.2])
+                                        a, b, c, d, e, f, g = st.columns([1.1, 3.0, 1.0, 2.6, 1.7, 1.2, 1.4])
                                         a.write(row.date.strftime("%d/%m/%Y"))
                                         b.write(str(row.reference)[:90])
                                         c.write(euro(row.amount))
-                                        assignments[row_index] = d.selectbox("Affectation", list(labels), index=list(labels).index(proposed), format_func=labels.get, key=f"saved_assignment_{selected_id}_{row_index}", label_visibility="collapsed")
+                                        assignments[row_index] = d.selectbox("Affectation", list(labels), index=list(labels).index(0 if already_imported else proposed), format_func=labels.get, key=f"saved_assignment_{selected_id}_{row_index}", label_visibility="collapsed", disabled=already_imported)
                                         default_month = premier_jour_mois(row.date)
-                                        covered_months[row_index] = e.selectbox("Mois concerné", mois_disponibles, index=mois_disponibles.index(default_month), format_func=month_label, key=f"saved_month_{selected_id}_{row_index}", label_visibility="collapsed")
-                                        sources[row_index] = f.selectbox("Source", ["Locataire", "CAF", "Autre"], index=1 if caf_allocations[row_index] else 0, key=f"saved_source_{selected_id}_{row_index}", label_visibility="collapsed")
+                                        covered_months[row_index] = e.selectbox("Mois concerné", mois_disponibles, index=mois_disponibles.index(default_month), format_func=month_label, key=f"saved_month_{selected_id}_{row_index}", label_visibility="collapsed", disabled=already_imported)
+                                        sources[row_index] = f.selectbox("Source", ["Locataire", "CAF", "Autre"], index=1 if caf_allocations[row_index] else 0, key=f"saved_source_{selected_id}_{row_index}", label_visibility="collapsed", disabled=already_imported)
+                                        g.caption("Déjà importé" if already_imported else "À importer")
                                     if st.form_submit_button("Importer les lignes sélectionnées", type="primary"):
                                         added = 0
                                         for row_index, lease_id in assignments.items():
@@ -1129,6 +1135,8 @@ def import_bank() -> None:
                                                 continue
                                             row = staged.loc[row_index]
                                             transaction_id = identifiant_transaction(row)
+                                            if transaction_deja_importee(transaction_id):
+                                                continue
                                             if lease_id == -1:
                                                 for caf_bail_id, caf_amount in caf_allocations[row_index]:
                                                     caf_transaction_id = f"{transaction_id}-caf-{caf_bail_id}"
