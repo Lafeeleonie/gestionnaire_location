@@ -9,8 +9,8 @@ services:
     environment:
       TZ: Europe/Paris
     ports:
-      - "${APP_PORT:-8501}:8501"
+      - "${SERVER_IP:-0.0.0.0}:${APP_PORT:-8501}:8501"
     volumes:
-      - ./data:/app/data
+      - "${DATA_DIR:-./data}:/app/data"
     extra_hosts:
       - "host.docker.internal:host-gateway"

@@ -47,12 +47,24 @@ Le port du serveur local se règle avec `APP_PORT` dans `.env` (par défaut : `8
 
 Le projet contient une pile prête pour Dockge : `compose.yaml`, `Dockerfile` et `.dockerignore`. Seule l'application est conteneurisée ; MariaDB reste le service externe déjà utilisé par l'application.
 
-1. Copiez ou clonez ce dossier dans le répertoire de stacks de Dockge, par exemple `/opt/stacks/gestion-location/`.
-2. Dans ce dossier, créez `.env` à partir de `.env.example` et renseignez `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` et `APP_PORT`.
+1. Copiez ou clonez ce dossier dans le répertoire de stacks de Dockge, par exemple `/opt/stacks/gestion-location/`. Le dossier doit contenir `compose.yaml`, `Dockerfile`, `app.py`, `metier/` et `requirements.txt` : Dockge construit toujours l'image depuis ce dossier de stack.
+2. Dans ce dossier, créez `.env` à partir de `.env.example` et renseignez `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `APP_PORT`, `SERVER_IP` et `DATA_DIR`.
 3. Copiez également le dossier `data/` existant dans ce même dossier de stack : il contient les documents, diagnostics et relevés déjà référencés par la base.
 4. Dans Dockge, créez ou ouvrez la stack **gestion-location** et déployez le fichier `compose.yaml`.
 
-Pour une base MariaDB installée sur le même serveur Docker, utilisez `DB_HOST=host.docker.internal`. Pour une base sur un NAS ou une autre machine, indiquez son adresse réseau. Les documents, diagnostics et relevés bancaires sont persistés dans le dossier `data/` de la stack : ils survivent donc aux reconstructions et mises à jour de l'image et peuvent être sauvegardés simplement avec le reste du dossier.
+Pour une base MariaDB installée sur le même serveur Docker, utilisez `DB_HOST=host.docker.internal`. Pour une base sur un NAS ou une autre machine, indiquez son adresse réseau. Définissez `SERVER_IP=192.168.1.250` pour publier l'application uniquement sur cette interface réseau, ou `SERVER_IP=0.0.0.0` pour toutes les interfaces. `DATA_DIR` ne sert qu'au stockage persistant : renseignez par exemple `DATA_DIR=/media/unshrouded/stockage_bonzoms/gestionnaire_location/data` si vous souhaitez l'isoler du dossier de stack. Les documents, diagnostics et relevés bancaires y survivent aux reconstructions et mises à jour de l'image.
+
+### Mettre le code à jour depuis GitHub
+
+Dockge gère les stacks Compose, mais ne clone pas directement un dépôt GitHub. Sur le serveur, clonez le dépôt dans un sous-dossier du répertoire de stacks Dockge, puis créez la stack à partir de son `compose.yaml` :
+
+```bash
+git clone https://github.com/Lafeeleonie/gestionnaire_location.git /opt/stacks/gestionnaire-location
+cd /opt/stacks/gestionnaire-location
+cp .env.example .env
+```
+
+Conservez `.env` et `data/` hors Git. Pour une mise à jour, exécutez `git pull --ff-only` dans ce dossier puis relancez le déploiement avec reconstruction dans Dockge.
 
 Après une mise à jour du code, relancez le déploiement avec reconstruction dans Dockge, ou exécutez :
 
