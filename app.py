@@ -11,7 +11,7 @@ import pandas as pd
 import streamlit as st
 
 from metier.database import (
-    active_leases, ajuster_allocations_caf, allocations_caf_mensuelles, comptes_locatifs, creer_echeances_locatives, diagnostic_dpe, ecritures_compte_bail, execute, execute_insert_id, first_day, historique_baux, initialise_database, leases_for_month,
+    active_leases, ajuster_allocations_caf, allocations_caf_mensuelles, comptes_locatifs, creer_echeances_locatives, diagnostic_dpe, ecritures_compte_bail, execute, execute_insert_id, first_day, historique_baux, initialise_database, leases_for_month, montant_caf_bancaire,
     appliquer_revision_loyer, enregistrer_revision_loyer, historique_revisions_loyer, indices_irl,
     annexes_du_bail, archiver_bail_final, dernier_indice_irl, marquer_lettre_preparee, organisation, property_options, query, sauvegarder_annexe_bail, sauvegarder_diagnostic_dpe, sauvegarder_organisation, scalar, terminer_bail, tenant_options, enregistrer_document_locataire, enregistrer_document_locatif, documents_du_locataire, enregistrer_releve_bancaire, releves_bancaires_enregistres,
 )
@@ -893,7 +893,7 @@ def caf_management() -> None:
     month_selector, year_selector = st.columns([2, 1])
     month_number = month_selector.selectbox(
         "Mois de versement CAF", list(range(1, 13)), index=today.month - 1,
-        format_func=lambda value: month_names[value - 1], key="caf_month_number",
+        format_func=lambda value: f"{value:02d} — {month_names[value - 1]}", key="caf_month_number",
     )
     years = list(range(2016, today.year + 2))
     year = year_selector.selectbox("Année", years, index=years.index(today.year), key="caf_year")
@@ -903,12 +903,7 @@ def caf_management() -> None:
         st.info("Aucun bail ne couvre ce mois.")
         return
 
-    total_paid = float(allocations.caf_paid.astype(float).sum())
-    total_planned = float(allocations.caf_planned.astype(float).sum())
-    with st.container(horizontal=True):
-        st.metric("CAF versée pour le mois", euro(total_paid), border=True)
-        st.metric("CAF mensuelle prévue", euro(total_planned), border=True)
-        st.metric("Écart", euro(total_paid - total_planned), border=True)
+    summary = st.empty()
 
     allocation_view = allocations.assign(
         Locataire=allocations.first_name + " " + allocations.last_name,
@@ -927,16 +922,34 @@ def caf_management() -> None:
         },
     )
     target_total = float(edited["CAF versée (€)"].astype(float).sum())
-    st.caption(f"Total CAF à enregistrer pour {month_label(month)} : {euro(target_total)}.")
+    bank_total = montant_caf_bancaire(month)
+    with summary.container(horizontal=True):
+        st.metric("CAF perçue (écriture bancaire)", euro(bank_total), border=True)
+        st.metric("Total CAF versée", euro(target_total), border=True)
+        gap = round(bank_total - target_total, 2)
+        with st.container(border=True):
+            if abs(gap) < 0.005:
+                st.metric("Écart", f":green[{euro(gap)}]")
+                st.markdown(":green[Équilibre entre le bancaire et la ventilation]")
+            elif gap < 0:
+                st.metric("Écart", f":red[{euro(gap)}]")
+                st.markdown(":red[CAF versée supérieure à la CAF perçue]")
+            else:
+                st.metric("Écart", euro(gap))
+                st.caption("CAF perçue supérieure à la CAF versée")
+    st.caption(f"L'écart correspond à la CAF perçue par la banque moins la ventilation CAF pour {month_label(month)}.")
     payment_date = st.date_input(
         "Date du versement / de l'ajustement", value=date(month.year, month.month, monthrange(month.year, month.month)[1]),
         key=f"caf_payment_date_{month.isoformat()}",
     )
     if st.button("Enregistrer la ventilation CAF", type="primary"):
         amounts = {int(row.bail_id): float(row["CAF versée (€)"]) for _, row in edited.iterrows()}
-        changes = ajuster_allocations_caf(month, amounts, payment_date)
+        changes, planned_updates = ajuster_allocations_caf(month, amounts, payment_date)
         st.session_state["caf_editor_revision"] = revision + 1
-        st.session_state["caf_confirmation"] = "Ventilation CAF enregistrée." if changes else "Aucun ajustement n'était nécessaire."
+        if changes or planned_updates:
+            st.session_state["caf_confirmation"] = f"Ventilation CAF enregistrée : {changes} ajustement(s) et {planned_updates} CAF prévue(s) mise(s) à jour."
+        else:
+            st.session_state["caf_confirmation"] = "Aucun ajustement n'était nécessaire."
         st.rerun()
     confirmation = st.session_state.pop("caf_confirmation", None)
     if confirmation:

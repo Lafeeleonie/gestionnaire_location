@@ -423,31 +423,54 @@ def allocations_caf_mensuelles(month: date) -> pd.DataFrame:
     )
 
 
-def ajuster_allocations_caf(mois: date, allocations: dict[int, float], date_paiement: date) -> int:
+def montant_caf_bancaire(mois: date) -> float:
+    """Retourne la CAF issue des écritures importées depuis un relevé bancaire."""
+    value = scalar(
+        """SELECT COALESCE(SUM(montant), 0) FROM paiements
+           WHERE origine_paiement='CAF' AND mois_concerne=:month
+             AND identifiant_transaction IS NOT NULL""",
+        {"month": first_day(mois)},
+    )
+    return float(value or 0)
+
+
+def ajuster_allocations_caf(mois: date, allocations: dict[int, float], date_paiement: date) -> tuple[int, int]:
     """Ajuste la CAF créditée, bail par bail, sans écraser les rapprochements bancaires.
 
     Chaque modification ajoute uniquement l'écart nécessaire par rapport au
     total déjà enregistré pour le mois. L'historique bancaire reste donc lisible
-    et les ajustements successifs sont traçables dans le compte locatif.
+    et les ajustements successifs sont traçables dans le compte locatif. La CAF
+    prévue sur la fiche du locataire est également synchronisée avec le montant
+    ventilé lorsqu'il évolue.
     """
     mois = first_day(mois)
-    changes = 0
+    changes, planned_updates = 0, 0
     with get_engine().begin() as conn:
         for bail_id, target in allocations.items():
+            target = round(float(target), 2)
             current = conn.execute(text(
                 """SELECT COALESCE(SUM(montant), 0) FROM paiements
                    WHERE bail_id=:bail_id AND origine_paiement='CAF' AND mois_concerne=:month"""
             ), {"bail_id": int(bail_id), "month": mois}).scalar()
-            delta = round(float(target) - float(current or 0), 2)
-            if abs(delta) < 0.005:
-                continue
-            conn.execute(text(
-                """INSERT INTO paiements (bail_id,date_paiement,montant,origine_paiement,reference,mois_concerne)
-                   VALUES (:bail_id,:payment_date,:amount,'CAF',:reference,:month)"""
-            ), {"bail_id": int(bail_id), "payment_date": date_paiement, "amount": delta,
-                "month": mois, "reference": f"Ajustement CAF — {mois.strftime('%m/%Y')}"})
-            changes += 1
-    return changes
+            delta = round(target - float(current or 0), 2)
+            if abs(delta) >= 0.005:
+                conn.execute(text(
+                    """INSERT INTO paiements (bail_id,date_paiement,montant,origine_paiement,reference,mois_concerne)
+                       VALUES (:bail_id,:payment_date,:amount,'CAF',:reference,:month)"""
+                ), {"bail_id": int(bail_id), "payment_date": date_paiement, "amount": delta,
+                    "month": mois, "reference": f"Ajustement CAF — {mois.strftime('%m/%Y')}"})
+                changes += 1
+
+            tenant = conn.execute(text(
+                """SELECT t.id, COALESCE(t.montant_caf_mensuel, 0) AS caf_planned
+                   FROM baux b JOIN locataires t ON t.id=b.locataire_id WHERE b.id=:bail_id"""
+            ), {"bail_id": int(bail_id)}).mappings().first()
+            if tenant and abs(target - float(tenant["caf_planned"] or 0)) >= 0.005:
+                conn.execute(text("UPDATE locataires SET montant_caf_mensuel=:amount WHERE id=:tenant_id"), {
+                    "amount": target, "tenant_id": tenant["id"],
+                })
+                planned_updates += 1
+    return changes, planned_updates
 
 
 def comptes_locatifs(locataire_id: int | None = None) -> pd.DataFrame:
