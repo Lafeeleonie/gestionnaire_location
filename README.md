@@ -72,13 +72,16 @@ cd /opt/stacks/gestionnaire-location
 cp .env.example .env
 ```
 
-Conservez `.env` et `data/` hors Git. Pour une mise à jour, exécutez `git pull --ff-only` dans ce dossier puis relancez le déploiement avec reconstruction dans Dockge.
-
-Après une mise à jour du code, relancez le déploiement avec reconstruction dans Dockge, ou exécutez :
+Conservez `.env` et `data/` hors Git. Pour mettre l'application à jour depuis GitHub, exécutez sur le serveur, dans le dossier du projet :
 
 ```bash
-docker compose up -d --build
+git pull --ff-only
+docker compose up -d --build --remove-orphans
 ```
+
+La seconde commande reconstruit l'image avec le nouveau code, redémarre l'application et retire les anciens conteneurs éventuels. Elle ne supprime ni la base MariaDB externe ni le contenu du dossier `DATA_DIR`.
+
+Dans Dockge, l'équivalent consiste à reconstruire puis redéployer la stack après le `git pull`.
 
 Au premier démarrage, l'application crée les tables `biens`, `locataires`, `baux`, `paiements`, `echeances_locatives` et `parametres_sci` dans la base `location`, sans supprimer ni modifier d'autres tables. Les éventuelles tables de la première version, nommées en anglais, sont renommées automatiquement en conservant leurs données.
 
