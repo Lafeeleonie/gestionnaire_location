@@ -14,3 +14,14 @@ services:
       - "${DATA_DIR:-./data}:/app/data"
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    networks:
+      gestion_location_network:
+        ipv4_address: ${DOCKER_APP_IP:-172.30.10.10}
+
+networks:
+  gestion_location_network:
+    name: gestion_location_network
+    driver: bridge
+    ipam:
+      config:
+        - subnet: ${DOCKER_SUBNET:-172.30.10.0/24}

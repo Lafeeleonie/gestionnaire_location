@@ -54,6 +54,14 @@ Le projet contient une pile prête pour Dockge : `compose.yaml`, `Dockerfile` et
 
 Pour une base MariaDB installée sur le même serveur Docker, utilisez `DB_HOST=host.docker.internal`. Pour une base sur un NAS ou une autre machine, indiquez son adresse réseau. Définissez `SERVER_IP=192.168.1.250` pour publier l'application uniquement sur cette interface réseau, ou `SERVER_IP=0.0.0.0` pour toutes les interfaces. `DATA_DIR` ne sert qu'au stockage persistant : renseignez par exemple `DATA_DIR=/media/unshrouded/stockage_bonzoms/gestionnaire_location/data` si vous souhaitez l'isoler du dossier de stack. Les documents, diagnostics et relevés bancaires y survivent aux reconstructions et mises à jour de l'image.
 
+La stack utilise le réseau Docker fixe `172.30.10.0/24` et l'adresse applicative `172.30.10.10`, configurables avec `DOCKER_SUBNET` et `DOCKER_APP_IP` dans `.env`. Autorisez cette plage dans MariaDB, par exemple :
+
+```sql
+CREATE USER IF NOT EXISTS 'location_user'@'172.30.10.%' IDENTIFIED BY 'votre_mot_de_passe';
+GRANT ALL PRIVILEGES ON location.* TO 'location_user'@'172.30.10.%';
+FLUSH PRIVILEGES;
+```
+
 ### Mettre le code à jour depuis GitHub
 
 Dockge gère les stacks Compose, mais ne clone pas directement un dépôt GitHub. Sur le serveur, clonez le dépôt dans un sous-dossier du répertoire de stacks Dockge, puis créez la stack à partir de son `compose.yaml` :
