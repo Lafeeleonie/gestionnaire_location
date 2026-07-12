@@ -43,6 +43,23 @@ Le fichier `.env` contient les paramètres MariaDB. Il est ignoré par Git afin 
 
 Le port du serveur local se règle avec `APP_PORT` dans `.env` (par défaut : `8501`).
 
+## Déploiement Docker / Dockge
+
+Le projet contient une pile prête pour Dockge : `compose.yaml`, `Dockerfile` et `.dockerignore`. Seule l'application est conteneurisée ; MariaDB reste le service externe déjà utilisé par l'application.
+
+1. Copiez ou clonez ce dossier dans le répertoire de stacks de Dockge, par exemple `/opt/stacks/gestion-location/`.
+2. Dans ce dossier, créez `.env` à partir de `.env.example` et renseignez `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` et `APP_PORT`.
+3. Copiez également le dossier `data/` existant dans ce même dossier de stack : il contient les documents, diagnostics et relevés déjà référencés par la base.
+4. Dans Dockge, créez ou ouvrez la stack **gestion-location** et déployez le fichier `compose.yaml`.
+
+Pour une base MariaDB installée sur le même serveur Docker, utilisez `DB_HOST=host.docker.internal`. Pour une base sur un NAS ou une autre machine, indiquez son adresse réseau. Les documents, diagnostics et relevés bancaires sont persistés dans le dossier `data/` de la stack : ils survivent donc aux reconstructions et mises à jour de l'image et peuvent être sauvegardés simplement avec le reste du dossier.
+
+Après une mise à jour du code, relancez le déploiement avec reconstruction dans Dockge, ou exécutez :
+
+```bash
+docker compose up -d --build
+```
+
 Au premier démarrage, l'application crée les tables `biens`, `locataires`, `baux`, `paiements`, `echeances_locatives` et `parametres_sci` dans la base `location`, sans supprimer ni modifier d'autres tables. Les éventuelles tables de la première version, nommées en anglais, sont renommées automatiquement en conservant leurs données.
 
 ## Lancement

@@ -1,0 +1,16 @@
+.git/
+.agents/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.env
+.env.*
+!.env.example
+data/
+exports/
+tests/
+instruction.txt
+run_location.bat
+*.xlsx
+*.csv
