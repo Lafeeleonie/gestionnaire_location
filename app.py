@@ -92,54 +92,87 @@ for item in PAGES:
 
 def dashboard() -> None:
     st.header("Tableau de bord")
-    month = first_day(st.date_input("Mois à suivre", value=first_day(date.today()), format="DD/MM/YYYY"))
-    data = leases_for_month(month)
+    mois_noms = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"]
+    today = date.today()
+    selector_month, selector_year = st.columns([2, 1])
+    month_number = selector_month.selectbox("Mois suivi", list(range(1, 13)), index=today.month - 1, format_func=lambda value: mois_noms[value - 1], key="dashboard_month")
+    years = list(range(today.year - 3, today.year + 4))
+    year = selector_year.selectbox("Année", years, index=years.index(today.year), key="dashboard_year")
+    month = date(year, month_number, 1)
+    st.caption(f"Suivi des encaissements — {month_label(month)}")
+
+    data = enrichir_suivi_mensuel(leases_for_month(month))
     if data.empty:
         st.info("Aucune location active pour ce mois. Créez d'abord un bien, un locataire puis un bail.")
         return
+    data["Locataire"] = data.first_name + " " + data.last_name
+    general_tab, property_tab, outstanding_tab, payment_tab = st.tabs(["Suivi général", "Par appartement", "À relancer", "Encaissements"])
 
-    data = enrichir_suivi_mensuel(data)
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Attendu", euro(data.due_amount.sum()))
-    c2.metric("Reçu", euro(data.paid_amount.sum()))
-    c3.metric("À recevoir", euro(data.restant.sum()))
-    c4.metric("Locations à jour", f"{(data.statut == 'À jour').sum()} / {len(data)}")
+    with general_tab:
+        with st.container(horizontal=True):
+            st.metric("Attendu", euro(data.due_amount.sum()), border=True)
+            st.metric("Reçu", euro(data.paid_amount.sum()), border=True)
+            st.metric("À recevoir", euro(data.restant.sum()), border=True)
+            st.metric("Locations à jour", f"{(data.statut == 'À jour').sum()} / {len(data)}", border=True)
+        view = data.rename(columns={
+            "property_name": "Appartement", "property_type": "Type", "due_amount": "Dû",
+            "paid_amount": "Reçu", "restant": "Reste", "statut": "Statut",
+        })
+        st.subheader("Situation du mois")
+        st.dataframe(view[["Appartement", "Type", "Locataire", "Dû", "Reçu", "Reste", "Statut"]], hide_index=True, width="stretch", column_config={
+            "Dû": st.column_config.NumberColumn(format="%.2f €"), "Reçu": st.column_config.NumberColumn(format="%.2f €"), "Reste": st.column_config.NumberColumn(format="%.2f €"),
+        })
 
-    st.subheader(f"Situation par appartement — {month_label(month)}")
-    view = data.copy()
-    view["Locataire"] = view.first_name + " " + view.last_name
-    view = view.rename(columns={
-        "property_name": "Appartement", "property_type": "Type",
-        "due_amount": "Dû", "paid_amount": "Reçu", "restant": "Reste", "statut": "Statut",
-    })
-    st.dataframe(
-        view[["Appartement", "Type", "Locataire", "Dû", "Reçu", "Reste", "Statut"]],
-        hide_index=True, width="stretch",
-        column_config={
-            "Dû": st.column_config.NumberColumn(format="%.2f €"),
-            "Reçu": st.column_config.NumberColumn(format="%.2f €"),
-            "Reste": st.column_config.NumberColumn(format="%.2f €"),
-        },
-    )
+    with property_tab:
+        properties = data.property_name.drop_duplicates().tolist()
+        selected_property = st.selectbox("Appartement", properties, key="dashboard_property")
+        property_data = data[data.property_name == selected_property]
+        total_due, total_paid, total_remaining = property_data.due_amount.sum(), property_data.paid_amount.sum(), property_data.restant.sum()
+        c1, c2, c3 = st.columns(3)
+        c1.metric("Dû", euro(total_due), border=True)
+        c2.metric("Reçu", euro(total_paid), border=True)
+        c3.metric("Reste", euro(total_remaining), border=True)
+        property_view = property_data.rename(columns={"due_amount": "Dû", "paid_amount": "Reçu", "restant": "Reste", "statut": "Statut"})
+        st.dataframe(property_view[["Locataire", "Dû", "Reçu", "Reste", "Statut", "payment_day"]], hide_index=True, width="stretch", column_config={
+            "Dû": st.column_config.NumberColumn(format="%.2f €"), "Reçu": st.column_config.NumberColumn(format="%.2f €"), "Reste": st.column_config.NumberColumn(format="%.2f €"), "payment_day": st.column_config.NumberColumn("Jour habituel"),
+        })
+        payments = query("""SELECT p.date_paiement AS date, p.montant, p.origine_paiement AS origine, p.reference
+                            FROM paiements p JOIN baux b ON b.id=p.bail_id JOIN biens bi ON bi.id=b.bien_id
+                            WHERE bi.nom=:property_name AND p.mois_concerne=:month ORDER BY p.date_paiement""", {"property_name": selected_property, "month": month})
+        if not payments.empty:
+            st.caption("Règlements enregistrés pour cet appartement")
+            st.dataframe(payments, hide_index=True, width="stretch", column_config={"montant": st.column_config.NumberColumn(format="%.2f €")})
 
-    st.subheader("Enregistrer un règlement")
-    labels = {int(row.id): f"{row.property_name} — {row.first_name} {row.last_name}" for _, row in data.iterrows()}
-    with st.form("manual_payment", clear_on_submit=True):
-        lease_id = st.selectbox("Location", list(labels), format_func=labels.get)
-        col1, col2, col3 = st.columns(3)
-        payment_date = col1.date_input("Date", value=date.today())
-        amount = col2.number_input("Montant reçu (€)", min_value=0.01, step=10.0)
-        source = col3.selectbox("Origine", ["Locataire", "CAF", "Autre"])
-        reference = st.text_input("Référence / commentaire")
-        if st.form_submit_button("Ajouter le règlement", type="primary"):
-            execute(
-                """INSERT INTO paiements (bail_id,date_paiement,montant,origine_paiement,reference,mois_concerne)
-                   VALUES (:lease_id,:payment_date,:amount,:source,:reference,:month)""",
-                {"lease_id": lease_id, "payment_date": payment_date, "amount": amount,
-                 "source": source, "reference": reference, "month": month},
-            )
-            st.success("Règlement enregistré.")
-            st.rerun()
+    with outstanding_tab:
+        outstanding = data[data.restant > 0].copy()
+        if outstanding.empty:
+            st.success("Aucun impayé ni solde restant pour ce mois.")
+        else:
+            outstanding = outstanding.rename(columns={"property_name": "Appartement", "due_amount": "Dû", "paid_amount": "Reçu", "restant": "À relancer", "statut": "Statut"})
+            st.warning(f"{len(outstanding)} location(s) demandent un suivi.")
+            st.dataframe(outstanding[["Appartement", "Locataire", "Dû", "Reçu", "À relancer", "Statut"]], hide_index=True, width="stretch", column_config={
+                "Dû": st.column_config.NumberColumn(format="%.2f €"), "Reçu": st.column_config.NumberColumn(format="%.2f €"), "À relancer": st.column_config.NumberColumn(format="%.2f €"),
+            })
+
+    with payment_tab:
+        st.subheader("Enregistrer un règlement")
+        labels = {int(row.id): f"{row.property_name} — {row.Locataire}" for _, row in data.iterrows()}
+        with st.form("manual_payment", clear_on_submit=True, enter_to_submit=False):
+            lease_id = st.selectbox("Location", list(labels), format_func=labels.get)
+            col1, col2, col3 = st.columns(3)
+            payment_date = col1.date_input("Date", value=date.today())
+            amount = col2.number_input("Montant reçu (€)", min_value=0.01, step=10.0)
+            source = col3.selectbox("Origine", ["Locataire", "CAF", "Autre"])
+            reference = st.text_input("Référence / commentaire")
+            if st.form_submit_button("Ajouter le règlement", type="primary"):
+                execute("""INSERT INTO paiements (bail_id,date_paiement,montant,origine_paiement,reference,mois_concerne)
+                           VALUES (:lease_id,:payment_date,:amount,:source,:reference,:month)""",
+                        {"lease_id": lease_id, "payment_date": payment_date, "amount": amount, "source": source, "reference": reference, "month": month})
+                st.session_state["dashboard_payment_confirmation"] = "Règlement enregistré."
+                st.rerun()
+        confirmation = st.session_state.pop("dashboard_payment_confirmation", None)
+        if confirmation:
+            st.success(confirmation)
 
 
 def properties() -> None:
