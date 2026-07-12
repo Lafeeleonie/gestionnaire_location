@@ -4,7 +4,7 @@ import unittest
 import pandas as pd
 
 from metier.database import _next_month, _payment_due_date
-from metier.suivi import enrichir_suivi_mensuel
+from metier.suivi import enrichir_suivi_mensuel, preparer_grand_livre
 
 
 class SuiviTests(unittest.TestCase):
@@ -24,6 +24,18 @@ class SuiviTests(unittest.TestCase):
     def test_mois_sans_echeance_a_un_statut_explicit(self):
         suivi = enrichir_suivi_mensuel(pd.DataFrame([{"due_amount": 0, "paid_amount": 0}]))
         self.assertEqual(suivi.iloc[0].statut, "Aucune échéance")
+
+    def test_grand_livre_garde_un_ordre_stable_pour_les_ecritures_du_meme_jour(self):
+        ecritures = pd.DataFrame([
+            {"date": date(2025, 11, 29), "nature": "Crédit", "libelle": "Règlement Locataire", "debit": 0, "credit": 33, "reference": "", "ordre_type": 2, "ordre": 8},
+            {"date": date(2025, 11, 29), "nature": "Débit", "libelle": "Loyer et charges — 11/2025", "debit": 33.33, "credit": 0, "reference": "", "ordre_type": 1, "ordre": 2},
+            {"date": date(2025, 11, 29), "nature": "Débit", "libelle": "Dépôt de garantie", "debit": 500, "credit": 0, "reference": "", "ordre_type": 0, "ordre": 1},
+        ])
+
+        affichage = preparer_grand_livre(ecritures)
+
+        self.assertEqual(affichage["libelle"].tolist(), ["Règlement Locataire", "Loyer et charges — 11/2025", "Dépôt de garantie"])
+        self.assertEqual(affichage["Solde du compte"].round(2).tolist(), [-500.33, -533.33, -500.0])
 
 
 if __name__ == "__main__":

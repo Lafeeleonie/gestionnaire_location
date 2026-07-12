@@ -21,7 +21,7 @@ from metier.quittances import make_receipt, make_revision_letter
 from metier.rapprochement import est_virement_caf, identifiant_transaction, lire_dates, lire_operations_positives, normalise, proposition_bail, repartition_caf_collective
 from metier.releves_bancaires import lire_releve_csv, premier_jour_mois
 from metier.revision_loyer import ZONES_IRL, calculer_loyer_revise, en_date, verifier_revision
-from metier.suivi import enrichir_suivi_mensuel
+from metier.suivi import enrichir_suivi_mensuel, preparer_grand_livre
 
 st.set_page_config(page_title="Gestion Location", page_icon="🏠", layout="wide")
 
@@ -70,9 +70,7 @@ def afficher_ecritures_compte(bail_id: int, key_suffix: str = "") -> None:
     if ecritures.empty:
         st.info("Aucune écriture sur ce compte.")
         return
-    chronologique = ecritures.sort_values("date").copy()
-    chronologique["Solde du compte"] = (chronologique["credit"].astype(float) - chronologique["debit"].astype(float)).cumsum()
-    affichage = chronologique.sort_values("date", ascending=False).rename(columns={
+    affichage = preparer_grand_livre(ecritures).rename(columns={
         "date": "Date", "nature": "Nature", "libelle": "Libellé", "debit": "Débit",
         "credit": "Crédit", "reference": "Référence",
     })
@@ -1168,7 +1166,19 @@ def import_bank() -> None:
 
 def receipts() -> None:
     st.header("Quittances de loyer")
-    month = first_day(st.date_input("Mois de la quittance", value=first_day(date.today()), key="receipt_month"))
+    today = date.today()
+    month_names = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"]
+    month_column, year_column = st.columns([2, 1])
+    month_number = month_column.selectbox(
+        "Mois de la quittance",
+        list(range(1, 13)),
+        index=today.month - 1,
+        format_func=lambda value: f"{value:02d} — {month_names[value - 1]}",
+        key="receipt_month_number",
+    )
+    years = list(range(2016, today.year + 2))
+    year = year_column.selectbox("Année", years, index=years.index(today.year), key="receipt_year")
+    month = date(year, month_number, 1)
     data = leases_for_month(month)
     if data.empty:
         st.info("Aucune location active pour ce mois.")
@@ -1180,12 +1190,12 @@ def receipts() -> None:
     labels = {int(row.id): f"{row.property_name} — {row.first_name} {row.last_name}" for _, row in full.iterrows()}
     lease_id = st.selectbox("Location réglée", list(labels), format_func=labels.get)
     lease = full[full.id == lease_id].iloc[0]
-    st.success(f"Règlement complet enregistré : {euro(lease.paid_amount)}.")
+    st.success("Loyer et charges intégralement réglés pour la période sélectionnée.")
     details_sci = organisation()
     if not details_sci["legal_name"] or not details_sci["address"]:
         st.warning("Renseignez les coordonnées de la SCI dans « Paramètres SCI » avant d'éditer une quittance.")
         return
-    pdf = make_receipt(lease, month, float(lease.paid_amount), details_sci)
+    pdf = make_receipt(lease, month, details_sci)
     filename = re.sub(r"[^a-zA-Z0-9_-]", "_", str(lease.property_name))
     document_filename = f"quittance_{filename}_{month.strftime('%Y_%m')}.pdf"
     classer_document_locatif(int(lease.id), int(lease.locataire_id), lease.first_name, lease.last_name, "quittances", document_filename, pdf)

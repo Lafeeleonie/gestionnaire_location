@@ -507,20 +507,23 @@ def comptes_locatifs(locataire_id: int | None = None) -> pd.DataFrame:
 
 
 def ecritures_compte_bail(bail_id: int) -> pd.DataFrame:
-    """Liste chronologique des débits et crédits d'un compte de bail."""
+    """Liste les écritures d'un compte dans un ordre comptable déterministe."""
     return query(
-        """SELECT date_ecriture AS date, nature, libelle, debit, credit, reference
+        """SELECT date_ecriture AS date, nature, libelle, debit, credit, reference,
+                  ordre_type, ordre
            FROM (
                 SELECT e.date_echeance AS date_ecriture, 'Débit' AS nature,
-                       e.libelle, e.montant AS debit, 0 AS credit, '' AS reference, e.id AS ordre
+                       e.libelle, e.montant AS debit, 0 AS credit, '' AS reference,
+                       CASE WHEN e.type_echeance = 'Dépôt de garantie' THEN 0 ELSE 1 END AS ordre_type,
+                       e.id AS ordre
                 FROM echeances_locatives e WHERE e.bail_id=:bail_id
                 UNION ALL
                 SELECT p.date_paiement AS date_ecriture, 'Crédit' AS nature,
                        CONCAT('Règlement ', p.origine_paiement), 0 AS debit, p.montant AS credit,
-                       COALESCE(p.reference, '') AS reference, p.id AS ordre
+                       COALESCE(p.reference, '') AS reference, 2 AS ordre_type, p.id AS ordre
                 FROM paiements p WHERE p.bail_id=:bail_id
            ) AS ecritures
-           ORDER BY date_ecriture DESC, ordre DESC""",
+           ORDER BY date_ecriture ASC, ordre_type ASC, ordre ASC""",
         {"bail_id": bail_id},
     )
 

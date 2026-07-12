@@ -15,7 +15,13 @@ def _euro(value: float) -> str:
     return f"{float(value):,.2f} €".replace(",", " ").replace(".", ",")
 
 
-def make_receipt(lease, month: date, paid: float, organisation: dict) -> bytes:
+def make_receipt(lease, month: date, organisation: dict, issue_date: date | None = None) -> bytes:
+    """Génère une quittance pour une période intégralement réglée.
+
+    Les montants du loyer et des charges sont détaillés séparément, sans
+    reprendre le total des règlements enregistrés dans l'application.
+    """
+    issue_date = issue_date or date.today()
     buffer = BytesIO()
     pdf = canvas.Canvas(buffer, pagesize=A4)
     width, height = A4
@@ -51,20 +57,22 @@ def make_receipt(lease, month: date, paid: float, organisation: dict) -> bytes:
     pdf.setStrokeColorRGB(0.6, 0.6, 0.6)
     pdf.rect(2 * cm, y - 2.4 * cm, width - 4 * cm, 2.4 * cm)
     pdf.setFont("Helvetica-Bold", 10)
-    pdf.drawString(2.3 * cm, y - 0.6 * cm, "Détail du règlement")
+    pdf.drawString(2.3 * cm, y - 0.6 * cm, "Détail des sommes versées")
     pdf.setFont("Helvetica", 10)
     pdf.drawString(2.3 * cm, y - 1.2 * cm, f"Loyer hors charges : {_euro(lease['monthly_rent'])}")
-    pdf.drawString(8.5 * cm, y - 1.2 * cm, f"Charges : {_euro(lease['monthly_charges'])}")
-    pdf.setFont("Helvetica-Bold", 10)
-    pdf.drawRightString(width - 2.3 * cm, y - 1.85 * cm, f"Total réglé : {_euro(paid)}")
+    if float(lease["monthly_charges"] or 0) != 0:
+        pdf.drawString(8.5 * cm, y - 1.2 * cm, f"Charges : {_euro(lease['monthly_charges'])}")
 
     y -= 4.0 * cm
     pdf.setFont("Helvetica", 10)
-    pdf.drawString(2 * cm, y, f"{forme} {bailleur}, en qualité de bailleur, reconnaît avoir reçu le règlement ci-dessus")
-    pdf.drawString(2 * cm, y - 0.5 * cm, "pour la période indiquée et en donne quittance au locataire.")
-    pdf.drawString(2 * cm, y - 1.7 * cm, f"Fait le {date.today().strftime('%d/%m/%Y')}")
+    pdf.drawString(2 * cm, y, f"{forme} {bailleur}, en qualité de bailleur, atteste que le loyer et les charges")
+    pdf.drawString(2 * cm, y - 0.5 * cm, "ci-dessus sont intégralement réglés pour la période indiquée.")
+    pdf.setFont("Helvetica-Bold", 10)
+    pdf.drawString(2 * cm, y - 1.15 * cm, "Aucune somme n'est due au titre de cette période.")
+    pdf.setFont("Helvetica", 10)
+    pdf.drawString(2 * cm, y - 1.9 * cm, f"Fait le {issue_date.strftime('%d/%m/%Y')}")
     pdf.setFont("Helvetica-Oblique", 8)
-    pdf.drawString(2 * cm, 1.8 * cm, "Cette quittance ne vaut que pour les sommes effectivement réglées.")
+    pdf.drawString(2 * cm, 1.8 * cm, "Cette quittance concerne uniquement la période indiquée.")
     mentions = []
     if organisation.get("siren"):
         mentions.append(f"SIREN {organisation['siren']}")

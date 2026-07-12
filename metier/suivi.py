@@ -17,3 +17,21 @@ def enrichir_suivi_mensuel(locations: pd.DataFrame) -> pd.DataFrame:
         axis=1,
     )
     return suivi
+
+
+def preparer_grand_livre(ecritures: pd.DataFrame) -> pd.DataFrame:
+    """Calcule les soldes successifs et affiche les écritures récentes en tête.
+
+    Les écritures ayant la même date sont ordonnées de façon stable : dépôt de
+    garantie, échéance de loyer, puis crédits. Cela évite que le tableau inverse
+    les lignes sans recalculer leur solde intermédiaire.
+    """
+    if ecritures.empty:
+        return ecritures.copy()
+    chronologique = ecritures.sort_values(
+        ["date", "ordre_type", "ordre"], kind="stable"
+    ).copy()
+    chronologique["Solde du compte"] = (
+        chronologique["credit"].astype(float) - chronologique["debit"].astype(float)
+    ).cumsum()
+    return chronologique.iloc[::-1].drop(columns=["ordre_type", "ordre"])
