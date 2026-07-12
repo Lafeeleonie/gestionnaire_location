@@ -52,7 +52,7 @@ Le projet contient une pile prête pour Dockge : `compose.yaml`, `Dockerfile` et
 3. Copiez également le dossier `data/` existant dans ce même dossier de stack : il contient les documents, diagnostics et relevés déjà référencés par la base.
 4. Dans Dockge, créez ou ouvrez la stack **gestion-location** et déployez le fichier `compose.yaml`.
 
-Pour une base MariaDB installée sur le même serveur Docker, utilisez `DB_HOST=host.docker.internal`. Pour une base sur un NAS ou une autre machine, indiquez son adresse réseau. Définissez `SERVER_IP=192.168.1.250` pour publier l'application uniquement sur cette interface réseau, ou `SERVER_IP=0.0.0.0` pour toutes les interfaces. `DATA_DIR` ne sert qu'au stockage persistant : renseignez par exemple `DATA_DIR=/media/unshrouded/stockage_bonzoms/gestionnaire_location/data` si vous souhaitez l'isoler du dossier de stack. Les documents, diagnostics et relevés bancaires y survivent aux reconstructions et mises à jour de l'image.
+Pour une base MariaDB installée sur le même serveur Docker, utilisez `DB_HOST=host.docker.internal`. Pour une base sur un NAS ou une autre machine, indiquez son adresse réseau. Définissez `SERVER_IP=192.168.1.250` pour publier l'application uniquement sur cette interface réseau, ou `SERVER_IP=0.0.0.0` pour toutes les interfaces. `DATA_DIR` ne sert qu'au stockage persistant : renseignez par exemple `DATA_DIR=/media/unshrouded/stockage_bonzoms/gestionnaire_location/data` si vous souhaitez l'isoler du dossier de stack. Les documents, diagnostics, relevés bancaires et sauvegardes de base y survivent aux reconstructions et mises à jour de l'image.
 
 La stack utilise le réseau Docker fixe `172.30.10.0/24` et l'adresse applicative `172.30.10.10`, configurables avec `DOCKER_SUBNET` et `DOCKER_APP_IP` dans `.env`. Autorisez cette plage dans MariaDB, par exemple :
 
@@ -61,6 +61,12 @@ CREATE USER IF NOT EXISTS 'location_user'@'172.30.10.%' IDENTIFIED BY 'votre_mot
 GRANT ALL PRIVILEGES ON location.* TO 'location_user'@'172.30.10.%';
 FLUSH PRIVILEGES;
 ```
+
+### Sauvegarde automatique de MariaDB
+
+Le service `sauvegarde-bdd` crée un dump complet compressé au démarrage, puis toutes les 24 heures dans `DATA_DIR/sauvegardes_bdd/`. Les fichiers de plus de 30 jours sont supprimés ; la sauvegarde quotidienne du serveur protège ensuite ce dossier comme le reste de `DATA_DIR`.
+
+Les réglages suivants sont facultatifs dans `.env` : `DB_BACKUP_INTERVAL_SECONDS=86400`, `DB_BACKUP_RETENTION_DAYS=30` et `DOCKER_BACKUP_IP=172.30.10.11`. Après le premier déploiement, vérifiez la création d'un fichier `location_YYYY-MM-DD_HH-MM-SS.sql.gz` dans le dossier de sauvegardes ou consultez les journaux avec `docker compose logs sauvegarde-bdd`.
 
 ### Mettre le code à jour depuis GitHub
 

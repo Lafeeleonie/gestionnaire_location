@@ -18,6 +18,27 @@ services:
       gestion_location_network:
         ipv4_address: ${DOCKER_APP_IP:-172.30.10.10}
 
+  sauvegarde-bdd:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      TZ: Europe/Paris
+      MYSQL_PWD: ${DB_PASSWORD}
+    command: ["/bin/sh", "/app/scripts/backup_database.sh"]
+    volumes:
+      - "${DATA_DIR:-./data}:/app/data"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      disable: true
+    networks:
+      gestion_location_network:
+        ipv4_address: ${DOCKER_BACKUP_IP:-172.30.10.11}
+
 networks:
   gestion_location_network:
     name: gestion_location_network

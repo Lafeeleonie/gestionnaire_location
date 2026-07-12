@@ -8,12 +8,17 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 COPY requirements.txt ./
-RUN pip install --no-cache-dir -r requirements.txt
+RUN apt-get update \
+    && apt-get install --no-install-recommends -y mariadb-client gzip \
+    && rm -rf /var/lib/apt/lists/* \
+    && pip install --no-cache-dir -r requirements.txt
 
 COPY app.py ./
 COPY metier ./metier
+COPY scripts/backup_database.sh /app/scripts/backup_database.sh
 
-RUN mkdir -p /app/data
+RUN mkdir -p /app/data /app/scripts \
+    && chmod 755 /app/scripts/backup_database.sh
 
 EXPOSE 8501
 
