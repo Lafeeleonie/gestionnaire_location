@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import re
+from calendar import monthrange
 from datetime import date
 from hashlib import sha256
 from pathlib import Path
@@ -10,7 +11,7 @@ import pandas as pd
 import streamlit as st
 
 from metier.database import (
-    active_leases, diagnostic_dpe, execute, execute_insert_id, first_day, historique_baux, initialise_database, leases_for_month,
+    active_leases, ajuster_allocations_caf, allocations_caf_mensuelles, comptes_locatifs, creer_echeances_locatives, diagnostic_dpe, ecritures_compte_bail, execute, execute_insert_id, first_day, historique_baux, initialise_database, leases_for_month,
     appliquer_revision_loyer, enregistrer_revision_loyer, historique_revisions_loyer, indices_irl,
     annexes_du_bail, archiver_bail_final, dernier_indice_irl, marquer_lettre_preparee, organisation, property_options, query, sauvegarder_annexe_bail, sauvegarder_diagnostic_dpe, sauvegarder_organisation, scalar, terminer_bail, tenant_options, enregistrer_document_locataire, enregistrer_document_locatif, documents_du_locataire, enregistrer_releve_bancaire, releves_bancaires_enregistres,
 )
@@ -63,6 +64,28 @@ def month_label(value: date) -> str:
     return f"{months[value.month - 1]} {value.year}"
 
 
+def afficher_ecritures_compte(bail_id: int, key_suffix: str = "") -> None:
+    """Affiche le grand livre d'un compte, des écritures récentes aux plus anciennes."""
+    ecritures = ecritures_compte_bail(bail_id)
+    if ecritures.empty:
+        st.info("Aucune écriture sur ce compte.")
+        return
+    chronologique = ecritures.sort_values("date").copy()
+    chronologique["Solde du compte"] = (chronologique["credit"].astype(float) - chronologique["debit"].astype(float)).cumsum()
+    affichage = chronologique.sort_values("date", ascending=False).rename(columns={
+        "date": "Date", "nature": "Nature", "libelle": "Libellé", "debit": "Débit",
+        "credit": "Crédit", "reference": "Référence",
+    })
+    st.dataframe(
+        affichage, hide_index=True, width="stretch",
+        column_config={
+            "Débit": st.column_config.NumberColumn(format="%.2f €"),
+            "Crédit": st.column_config.NumberColumn(format="%.2f €"),
+            "Solde du compte": st.column_config.NumberColumn(format="%.2f €"),
+        }, key=f"ledger_{bail_id}_{key_suffix}",
+    )
+
+
 @st.cache_resource
 def setup() -> bool:
     initialise_database()
@@ -71,6 +94,9 @@ def setup() -> bool:
 
 try:
     setup()
+    # Cette vérification reste hors cache afin de détecter un nouveau mois même
+    # si le serveur Streamlit est resté ouvert entre deux journées.
+    creer_echeances_locatives()
 except Exception as exc:
     st.error("Connexion à MariaDB impossible. Vérifiez le fichier .env, le réseau et les droits MariaDB.")
     st.code(str(exc))
@@ -78,7 +104,7 @@ except Exception as exc:
 
 st.title("🏠 Gestion Location")
 st.caption("Locations, règlements, CAF, impayés et quittances.")
-PAGES = ["Tableau de bord", "Appartements", "Locataires", "Locations", "Révisions de loyer", "Relevés bancaires", "Quittances", "Paramètres SCI"]
+PAGES = ["Tableau de bord", "Appartements", "Locataires", "Locations", "Révisions de loyer", "CAF", "Relevés bancaires", "Quittances", "Paramètres SCI"]
 page_dans_url = st.query_params.get("page", PAGES[0])
 page_dans_url = page_dans_url if page_dans_url in PAGES else PAGES[0]
 st.sidebar.markdown("### Navigation")
@@ -96,83 +122,95 @@ def dashboard() -> None:
     today = date.today()
     selector_month, selector_year = st.columns([2, 1])
     month_number = selector_month.selectbox("Mois suivi", list(range(1, 13)), index=today.month - 1, format_func=lambda value: mois_noms[value - 1], key="dashboard_month")
-    years = list(range(today.year - 3, today.year + 4))
+    years = list(range(2016, today.year + 2))
     year = selector_year.selectbox("Année", years, index=years.index(today.year), key="dashboard_year")
     month = date(year, month_number, 1)
-    st.caption(f"Suivi des encaissements — {month_label(month)}")
+    st.caption(f"Suivi général du mois — {month_label(month)}")
 
     data = enrichir_suivi_mensuel(leases_for_month(month))
-    if data.empty:
-        st.info("Aucune location active pour ce mois. Créez d'abord un bien, un locataire puis un bail.")
-        return
-    data["Locataire"] = data.first_name + " " + data.last_name
+    if not data.empty:
+        data["Locataire"] = data.first_name + " " + data.last_name
+    accounts = comptes_locatifs()
     general_tab, property_tab, outstanding_tab, payment_tab = st.tabs(["Suivi général", "Par appartement", "À relancer", "Encaissements"])
 
     with general_tab:
-        with st.container(horizontal=True):
-            st.metric("Attendu", euro(data.due_amount.sum()), border=True)
-            st.metric("Reçu", euro(data.paid_amount.sum()), border=True)
-            st.metric("À recevoir", euro(data.restant.sum()), border=True)
-            st.metric("Locations à jour", f"{(data.statut == 'À jour').sum()} / {len(data)}", border=True)
-        view = data.rename(columns={
-            "property_name": "Appartement", "property_type": "Type", "due_amount": "Dû",
-            "paid_amount": "Reçu", "restant": "Reste", "statut": "Statut",
-        })
-        st.subheader("Situation du mois")
-        st.dataframe(view[["Appartement", "Type", "Locataire", "Dû", "Reçu", "Reste", "Statut"]], hide_index=True, width="stretch", column_config={
-            "Dû": st.column_config.NumberColumn(format="%.2f €"), "Reçu": st.column_config.NumberColumn(format="%.2f €"), "Reste": st.column_config.NumberColumn(format="%.2f €"),
-        })
+        if data.empty:
+            st.info("Aucune échéance de loyer n'est enregistrée pour ce mois.")
+        else:
+            with st.container(horizontal=True):
+                st.metric("Débité ce mois", euro(data.due_amount.sum()), border=True)
+                st.metric("Crédité ce mois", euro(data.paid_amount.sum()), border=True)
+                st.metric("À recevoir", euro(data.restant.sum()), border=True)
+                st.metric("Locations à jour", f"{(data.statut == 'À jour').sum()} / {len(data)}", border=True)
+            view = data.rename(columns={
+                "property_name": "Appartement", "property_type": "Type", "due_amount": "Débit",
+                "paid_amount": "Crédit", "restant": "Reste", "statut": "Statut",
+            })
+            st.subheader("Situation du mois")
+            st.dataframe(view[["Appartement", "Type", "Locataire", "Débit", "Crédit", "Reste", "Statut"]], hide_index=True, width="stretch", column_config={
+                "Débit": st.column_config.NumberColumn(format="%.2f €"), "Crédit": st.column_config.NumberColumn(format="%.2f €"), "Reste": st.column_config.NumberColumn(format="%.2f €"),
+            })
 
     with property_tab:
-        properties = data.property_name.drop_duplicates().tolist()
+        if accounts.empty:
+            st.info("Aucun compte locatif n'est encore disponible.")
+            return
+        properties = accounts.property_name.drop_duplicates().tolist()
         selected_property = st.selectbox("Appartement", properties, key="dashboard_property")
-        property_data = data[data.property_name == selected_property]
-        total_due, total_paid, total_remaining = property_data.due_amount.sum(), property_data.paid_amount.sum(), property_data.restant.sum()
+        property_data = accounts[accounts.property_name == selected_property]
+        total_debits, total_credits, total_balance = property_data.debits.sum(), property_data.credits.sum(), property_data.balance.sum()
         c1, c2, c3 = st.columns(3)
-        c1.metric("Dû", euro(total_due), border=True)
-        c2.metric("Reçu", euro(total_paid), border=True)
-        c3.metric("Reste", euro(total_remaining), border=True)
-        property_view = property_data.rename(columns={"due_amount": "Dû", "paid_amount": "Reçu", "restant": "Reste", "statut": "Statut"})
-        st.dataframe(property_view[["Locataire", "Dû", "Reçu", "Reste", "Statut", "payment_day"]], hide_index=True, width="stretch", column_config={
-            "Dû": st.column_config.NumberColumn(format="%.2f €"), "Reçu": st.column_config.NumberColumn(format="%.2f €"), "Reste": st.column_config.NumberColumn(format="%.2f €"), "payment_day": st.column_config.NumberColumn("Jour habituel"),
+        c1.metric("Débits cumulés", euro(total_debits), border=True)
+        c2.metric("Crédits cumulés", euro(total_credits), border=True)
+        c3.metric("Solde du compte", euro(total_balance), border=True)
+        property_view = property_data.assign(Locataire=property_data.first_name + " " + property_data.last_name).rename(columns={
+            "debits": "Débits", "credits": "Crédits", "balance": "Solde", "amount_to_receive": "À recevoir",
         })
-        payments = query("""SELECT p.date_paiement AS date, p.montant, p.origine_paiement AS origine, p.reference
-                            FROM paiements p JOIN baux b ON b.id=p.bail_id JOIN biens bi ON bi.id=b.bien_id
-                            WHERE bi.nom=:property_name AND p.mois_concerne=:month ORDER BY p.date_paiement""", {"property_name": selected_property, "month": month})
-        if not payments.empty:
-            st.caption("Règlements enregistrés pour cet appartement")
-            st.dataframe(payments, hide_index=True, width="stretch", column_config={"montant": st.column_config.NumberColumn(format="%.2f €")})
+        st.caption("Récapitulatif complet des comptes")
+        st.dataframe(property_view[["Locataire", "Débits", "Crédits", "Solde", "À recevoir"]], hide_index=True, width="stretch", column_config={
+            "Débits": st.column_config.NumberColumn(format="%.2f €"), "Crédits": st.column_config.NumberColumn(format="%.2f €"), "Solde": st.column_config.NumberColumn(format="%.2f €"), "À recevoir": st.column_config.NumberColumn(format="%.2f €"),
+        })
+        lease_id = st.selectbox("Voir les écritures du compte", property_data.id.tolist(), format_func=lambda value: f"{property_data.loc[property_data.id == value, 'first_name'].iloc[0]} {property_data.loc[property_data.id == value, 'last_name'].iloc[0]}", key="dashboard_property_ledger")
+        st.caption("Écritures complètes — les plus anciennes figurent en bas.")
+        afficher_ecritures_compte(int(lease_id), "property")
 
     with outstanding_tab:
-        outstanding = data[data.restant > 0].copy()
+        outstanding = accounts[accounts.amount_to_receive > 0].copy()
         if outstanding.empty:
-            st.success("Aucun impayé ni solde restant pour ce mois.")
+            st.success("Aucun compte ne présente de solde à régulariser.")
         else:
-            outstanding = outstanding.rename(columns={"property_name": "Appartement", "due_amount": "Dû", "paid_amount": "Reçu", "restant": "À relancer", "statut": "Statut"})
+            outstanding["Locataire"] = outstanding.first_name + " " + outstanding.last_name
+            outstanding = outstanding.rename(columns={"property_name": "Appartement", "debits": "Débits", "credits": "Crédits", "amount_to_receive": "À relancer"})
             st.warning(f"{len(outstanding)} location(s) demandent un suivi.")
-            st.dataframe(outstanding[["Appartement", "Locataire", "Dû", "Reçu", "À relancer", "Statut"]], hide_index=True, width="stretch", column_config={
-                "Dû": st.column_config.NumberColumn(format="%.2f €"), "Reçu": st.column_config.NumberColumn(format="%.2f €"), "À relancer": st.column_config.NumberColumn(format="%.2f €"),
+            st.dataframe(outstanding[["Appartement", "Locataire", "Débits", "Crédits", "À relancer"]], hide_index=True, width="stretch", column_config={
+                "Débits": st.column_config.NumberColumn(format="%.2f €"), "Crédits": st.column_config.NumberColumn(format="%.2f €"), "À relancer": st.column_config.NumberColumn(format="%.2f €"),
             })
 
     with payment_tab:
-        st.subheader("Enregistrer un règlement")
-        labels = {int(row.id): f"{row.property_name} — {row.Locataire}" for _, row in data.iterrows()}
+        active_accounts = accounts[accounts.active.astype(bool)] if not accounts.empty else accounts
+        if active_accounts.empty:
+            st.info("Aucun bail actif ne peut être crédité.")
+            return
+        st.subheader("Créditer un compte locatif")
+        labels = {int(row.id): f"{row.property_name} — {row.first_name} {row.last_name}" for _, row in active_accounts.iterrows()}
+        lease_id = st.selectbox("Compte à créditer", list(labels), format_func=labels.get, key="dashboard_payment_lease")
         with st.form("manual_payment", clear_on_submit=True, enter_to_submit=False):
-            lease_id = st.selectbox("Location", list(labels), format_func=labels.get)
             col1, col2, col3 = st.columns(3)
             payment_date = col1.date_input("Date", value=date.today())
-            amount = col2.number_input("Montant reçu (€)", min_value=0.01, step=10.0)
+            amount = col2.number_input("Montant à créditer (€)", min_value=0.01, step=10.0)
             source = col3.selectbox("Origine", ["Locataire", "CAF", "Autre"])
             reference = st.text_input("Référence / commentaire")
-            if st.form_submit_button("Ajouter le règlement", type="primary"):
+            if st.form_submit_button("Créditer le compte", type="primary"):
                 execute("""INSERT INTO paiements (bail_id,date_paiement,montant,origine_paiement,reference,mois_concerne)
                            VALUES (:lease_id,:payment_date,:amount,:source,:reference,:month)""",
-                        {"lease_id": lease_id, "payment_date": payment_date, "amount": amount, "source": source, "reference": reference, "month": month})
-                st.session_state["dashboard_payment_confirmation"] = "Règlement enregistré."
+                        {"lease_id": lease_id, "payment_date": payment_date, "amount": amount, "source": source, "reference": reference, "month": first_day(payment_date)})
+                st.session_state["dashboard_payment_confirmation"] = "Compte crédité."
                 st.rerun()
         confirmation = st.session_state.pop("dashboard_payment_confirmation", None)
         if confirmation:
             st.success(confirmation)
+        st.caption("Historique complet du compte — les plus anciennes écritures figurent en bas.")
+        afficher_ecritures_compte(int(lease_id), "payment")
 
 
 def properties() -> None:
@@ -404,6 +442,22 @@ def tenants() -> None:
                 format_func=lambda value: f"{existing.loc[existing.id == value, 'first_name'].iloc[0]} {existing.loc[existing.id == value, 'last_name'].iloc[0]}",
                 key="tenant_to_consult",
             )
+            accounts = comptes_locatifs(int(target))
+            st.subheader("Compte locatif")
+            if accounts.empty:
+                st.info("Ce locataire n'a pas encore de bail associé.")
+            else:
+                c1, c2, c3 = st.columns(3)
+                c1.metric("Débits cumulés", euro(accounts.debits.sum()), border=True)
+                c2.metric("Crédits cumulés", euro(accounts.credits.sum()), border=True)
+                c3.metric("Solde du compte", euro(accounts.balance.sum()), border=True)
+                resume = accounts.rename(columns={"property_name": "Appartement", "debits": "Débits", "credits": "Crédits", "balance": "Solde", "amount_to_receive": "À régulariser"})
+                st.dataframe(resume[["Appartement", "Débits", "Crédits", "Solde", "À régulariser"]], hide_index=True, width="stretch", column_config={
+                    "Débits": st.column_config.NumberColumn(format="%.2f €"), "Crédits": st.column_config.NumberColumn(format="%.2f €"), "Solde": st.column_config.NumberColumn(format="%.2f €"), "À régulariser": st.column_config.NumberColumn(format="%.2f €"),
+                })
+                lease_id = st.selectbox("Voir les écritures du bail", accounts.id.tolist(), format_func=lambda value: accounts.loc[accounts.id == value, "property_name"].iloc[0], key="tenant_account_lease")
+                st.caption("Historique complet du compte — les plus anciennes écritures figurent en bas.")
+                afficher_ecritures_compte(int(lease_id), "tenant")
             documents = documents_du_locataire(int(target))
             if documents.empty:
                 st.info("Aucun document enregistré pour ce locataire.")
@@ -578,6 +632,7 @@ def leases() -> None:
                          "irl_value": float(irl["valeur"]) if irl else None,
                          "irl_period": f"T{irl['trimestre']} {irl['annee']}" if irl else None, "notes": notes},
                     )
+                    creer_echeances_locatives()
                     st.session_state["confirmation_creation_bail"] = "Bail créé avec succès."
                     st.rerun()
 
@@ -830,6 +885,64 @@ def rent_revisions() -> None:
                 st.rerun()
 
 
+def caf_management() -> None:
+    st.header("CAF")
+    st.write("Ajustez le montant effectivement versé par la CAF, locataire par locataire. Les rapprochements bancaires existants sont conservés ; seule la différence est ajoutée au compte.")
+    today = date.today()
+    month_names = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"]
+    month_selector, year_selector = st.columns([2, 1])
+    month_number = month_selector.selectbox(
+        "Mois de versement CAF", list(range(1, 13)), index=today.month - 1,
+        format_func=lambda value: month_names[value - 1], key="caf_month_number",
+    )
+    years = list(range(2016, today.year + 2))
+    year = year_selector.selectbox("Année", years, index=years.index(today.year), key="caf_year")
+    month = date(year, month_number, 1)
+    allocations = allocations_caf_mensuelles(month)
+    if allocations.empty:
+        st.info("Aucun bail ne couvre ce mois.")
+        return
+
+    total_paid = float(allocations.caf_paid.astype(float).sum())
+    total_planned = float(allocations.caf_planned.astype(float).sum())
+    with st.container(horizontal=True):
+        st.metric("CAF versée pour le mois", euro(total_paid), border=True)
+        st.metric("CAF mensuelle prévue", euro(total_planned), border=True)
+        st.metric("Écart", euro(total_paid - total_planned), border=True)
+
+    allocation_view = allocations.assign(
+        Locataire=allocations.first_name + " " + allocations.last_name,
+        Appartement=allocations.property_name,
+        **{"CAF prévue (€)": allocations.caf_planned.astype(float), "CAF versée (€)": allocations.caf_paid.astype(float)},
+    )[["bail_id", "Locataire", "Appartement", "CAF prévue (€)", "CAF versée (€)"]]
+    revision = st.session_state.get("caf_editor_revision", 0)
+    editor_key = f"caf_allocations_{month.isoformat()}_{revision}"
+    edited = st.data_editor(
+        allocation_view, hide_index=True, width="stretch", key=editor_key,
+        disabled=["bail_id", "Locataire", "Appartement", "CAF prévue (€)"],
+        column_config={
+            "bail_id": None,
+            "CAF prévue (€)": st.column_config.NumberColumn(format="%.2f €"),
+            "CAF versée (€)": st.column_config.NumberColumn(min_value=0.0, step=0.01, format="%.2f €"),
+        },
+    )
+    target_total = float(edited["CAF versée (€)"].astype(float).sum())
+    st.caption(f"Total CAF à enregistrer pour {month_label(month)} : {euro(target_total)}.")
+    payment_date = st.date_input(
+        "Date du versement / de l'ajustement", value=date(month.year, month.month, monthrange(month.year, month.month)[1]),
+        key=f"caf_payment_date_{month.isoformat()}",
+    )
+    if st.button("Enregistrer la ventilation CAF", type="primary"):
+        amounts = {int(row.bail_id): float(row["CAF versée (€)"]) for _, row in edited.iterrows()}
+        changes = ajuster_allocations_caf(month, amounts, payment_date)
+        st.session_state["caf_editor_revision"] = revision + 1
+        st.session_state["caf_confirmation"] = "Ventilation CAF enregistrée." if changes else "Aucun ajustement n'était nécessaire."
+        st.rerun()
+    confirmation = st.session_state.pop("caf_confirmation", None)
+    if confirmation:
+        st.success(confirmation)
+
+
 def import_bank() -> None:
     st.header("Import des relevés bancaires")
     import_tab, history_tab = st.tabs(["Importer et rapprocher", "Relevés enregistrés"])
@@ -1039,7 +1152,7 @@ def receipts() -> None:
     if data.empty:
         st.info("Aucune location active pour ce mois.")
         return
-    full = data[data.paid_amount.astype(float) >= data.due_amount.astype(float)]
+    full = data[(data.due_amount.astype(float) > 0) & (data.paid_amount.astype(float) >= data.due_amount.astype(float))]
     if full.empty:
         st.warning("Aucune quittance disponible : un règlement complet est nécessaire pour la période choisie.")
         return
@@ -1104,6 +1217,7 @@ def settings_sci() -> None:
     "Locataires": tenants,
     "Locations": leases,
     "Révisions de loyer": rent_revisions,
+    "CAF": caf_management,
     "Relevés bancaires": import_bank,
     "Quittances": receipts,
     "Paramètres SCI": settings_sci,

@@ -4,7 +4,8 @@ Application Streamlit en français pour piloter un parc locatif : appartements n
 
 ## Fonctions
 
-- Tableau de bord mensuel : sélection claire du mois et de l'année, suivi général, détail par appartement, liste des relances et saisie des encaissements.
+- Tableau de bord : la période mensuelle est réservée au suivi général ; les vues par appartement, relances et encaissements présentent le récapitulatif complet des comptes, avec les écritures les plus anciennes en bas.
+- Sélecteur d'année du suivi général de 2016 à l'année en cours + 1.
 - Gestion complète des biens (numéro de voie, voie, étage et loyer de base), locataires et baux, avec historique conservé. L'adresse libre est facultative lorsque le numéro et la voie sont renseignés.
 - Gestion des locations par onglets : récapitulatif, création, préparation du préavis et fin de bail, puis historique filtrable par logement ou locataire.
 - À la création d'un bail, la date de signature, la date de renouvellement, la date de révision et le libellé de la première échéance reprennent automatiquement la date de début du bail.
@@ -13,7 +14,8 @@ Application Streamlit en français pour piloter un parc locatif : appartements n
 - Les baux, quittances, lettres de révision et préavis téléversés sont classés localement par locataire dans `data/documents/locataires/`.
 - Fiche locataire : date et pays de naissance, dépôt de CNI et consultation des documents enregistrés.
 - Chaque relevé bancaire téléversé est conservé sur le serveur dans `data/releves_bancaires/année/mois/`, avec déduplication par empreinte, période lue, données consultables et téléchargement depuis l'interface.
-- Enregistrement manuel des règlements locataires, CAF ou autres.
+- Compte locatif par bail : les échéances de loyer et le dépôt de garantie sont débités automatiquement quand leur date d'exigibilité est atteinte ; tout règlement locataire, CAF ou autre crédite librement le compte.
+- Menu CAF dédié : consultation mensuelle du total versé et ventilation modifiable par locataire, sans effacer les rapprochements bancaires déjà réalisés.
 - Import de relevés bancaires CSV, proposition de rapprochement, affectation automatique par mois de l'opération (modifiable ligne par ligne), validation manuelle et détection de doublons.
 - Un relevé bancaire enregistré peut être rouvert pour poursuivre ou reprendre son rapprochement, sans nouveau téléversement.
 - Les échéances de prêt, frais, abonnements, Optimex, Engie, arrêtés de compte et assurances sont automatiquement exclus des opérations proposées au rapprochement.
@@ -41,7 +43,7 @@ Le fichier `.env` contient les paramètres MariaDB. Il est ignoré par Git afin 
 
 Le port du serveur local se règle avec `APP_PORT` dans `.env` (par défaut : `8501`).
 
-Au premier démarrage, l'application crée les tables `biens`, `locataires`, `baux`, `paiements` et `parametres_sci` dans la base `location`, sans supprimer ni modifier d'autres tables. Les éventuelles tables de la première version, nommées en anglais, sont renommées automatiquement en conservant leurs données.
+Au premier démarrage, l'application crée les tables `biens`, `locataires`, `baux`, `paiements`, `echeances_locatives` et `parametres_sci` dans la base `location`, sans supprimer ni modifier d'autres tables. Les éventuelles tables de la première version, nommées en anglais, sont renommées automatiquement en conservant leurs données.
 
 ## Lancement
 

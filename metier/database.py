@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import re
 from pathlib import Path
+from calendar import monthrange
 from datetime import date
 from functools import lru_cache
 
@@ -181,6 +182,18 @@ def initialise_database() -> None:
             cree_le TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             CONSTRAINT fk_paiement_bail FOREIGN KEY (bail_id) REFERENCES baux(id)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+        """CREATE TABLE IF NOT EXISTS echeances_locatives (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            bail_id INT NOT NULL,
+            date_echeance DATE NOT NULL,
+            mois_concerne DATE NOT NULL,
+            type_echeance VARCHAR(40) NOT NULL,
+            montant DECIMAL(10,2) NOT NULL,
+            libelle VARCHAR(255) NULL,
+            cree_le TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE KEY uq_echeance_bail (bail_id, type_echeance, mois_concerne),
+            CONSTRAINT fk_echeance_bail FOREIGN KEY (bail_id) REFERENCES baux(id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
         """CREATE TABLE IF NOT EXISTS parametres_sci (
             id TINYINT PRIMARY KEY,
             denomination_sociale VARCHAR(180) NOT NULL,
@@ -301,6 +314,70 @@ def first_day(value: date) -> date:
     return value.replace(day=1)
 
 
+def _next_month(value: date) -> date:
+    """Retourne le premier jour du mois suivant."""
+    return date(value.year + (value.month == 12), (value.month % 12) + 1, 1)
+
+
+def _payment_due_date(month: date, start_date: date, payment_day: int) -> date:
+    """Calcule la date à laquelle une échéance mensuelle devient exigible."""
+    day = min(max(int(payment_day or 5), 1), monthrange(month.year, month.month)[1])
+    due_date = date(month.year, month.month, day)
+    return max(due_date, start_date) if month == first_day(start_date) else due_date
+
+
+def creer_echeances_locatives(reference_date: date | None = None) -> int:
+    """Crée une seule fois les débits devenus exigibles à la date de référence.
+
+    Les paiements restent les crédits du compte. Cette fonction est idempotente :
+    elle peut être appelée à chaque ouverture de l'application sans dupliquer une
+    échéance déjà créée.
+    """
+    reference_date = reference_date or date.today()
+    baux = query(
+        """SELECT id, date_debut, date_fin, loyer_mensuel, charges_mensuelles,
+                  jour_paiement, depot_garantie, premiere_echeance
+           FROM baux WHERE date_debut <= :reference_date""",
+        {"reference_date": reference_date},
+    )
+    created = 0
+    with get_engine().begin() as conn:
+        for _, bail in baux.iterrows():
+            start_date = bail.date_debut
+            end_date = bail.date_fin if not pd.isna(bail.date_fin) else reference_date
+            last_date = min(end_date, reference_date)
+            if last_date < start_date:
+                continue
+
+            deposit = float(bail.depot_garantie or 0)
+            if deposit > 0 and start_date <= reference_date:
+                result = conn.execute(text(
+                    """INSERT IGNORE INTO echeances_locatives
+                       (bail_id,date_echeance,mois_concerne,type_echeance,montant,libelle)
+                       VALUES (:bail_id,:due_date,:month,'Dépôt de garantie',:amount,'Dépôt de garantie')"""
+                ), {"bail_id": int(bail.id), "due_date": start_date,
+                    "month": first_day(start_date), "amount": deposit})
+                created += result.rowcount
+
+            month = first_day(start_date)
+            last_month = first_day(last_date)
+            while month <= last_month:
+                due_date = _payment_due_date(month, start_date, int(bail.jour_paiement or 5))
+                if due_date <= reference_date:
+                    first_amount = bail.premiere_echeance
+                    amount = (float(first_amount) if month == first_day(start_date) and not pd.isna(first_amount)
+                              else float(bail.loyer_mensuel or 0) + float(bail.charges_mensuelles or 0))
+                    result = conn.execute(text(
+                        """INSERT IGNORE INTO echeances_locatives
+                           (bail_id,date_echeance,mois_concerne,type_echeance,montant,libelle)
+                           VALUES (:bail_id,:due_date,:month,'Loyer',:amount,:label)"""
+                    ), {"bail_id": int(bail.id), "due_date": due_date, "month": month,
+                        "amount": amount, "label": f"Loyer et charges — {month.strftime('%m/%Y')}"})
+                    created += result.rowcount
+                month = _next_month(month)
+    return created
+
+
 def property_options(active_only: bool = False) -> pd.DataFrame:
     clause = "WHERE actif = TRUE" if active_only else ""
     return query(f"SELECT id, nom AS name, type_bien AS property_type, adresse AS address, etage AS floor, dpe, loyer_base AS base_rent, identifiant_fiscal, type_habitat, regime_juridique, periode_construction, parties_annexes, equipements, chauffage, eau_chaude, acces_communication, destination_locative, numero_voie, voie, complement_adresse, batiment, escalier, porte_lot, depenses_energie_min, depenses_energie_max, annee_reference_energie, code_postal AS postal_code, ville AS city, nombre_pieces AS rooms, surface, notes, actif AS active FROM biens {clause} ORDER BY nom")
@@ -317,14 +394,101 @@ def leases_for_month(month: date) -> pd.DataFrame:
                   l.jour_paiement AS payment_day, l.date_debut AS start_date, l.date_fin AS end_date,
                   p.nom AS property_name, p.type_bien AS property_type, p.adresse AS address,
                   t.prenom AS first_name, t.nom AS last_name, t.montant_caf_mensuel AS caf_monthly_amount, t.email, t.telephone AS phone,
-                  (l.loyer_mensuel + l.charges_mensuelles) AS due_amount,
+                  COALESCE((SELECT SUM(e.montant) FROM echeances_locatives e
+                    WHERE e.bail_id = l.id AND e.mois_concerne = :month
+                      AND e.type_echeance = 'Loyer'), 0) AS due_amount,
                   COALESCE((SELECT SUM(pa.montant) FROM paiements pa
                     WHERE pa.bail_id = l.id AND pa.mois_concerne = :month), 0) AS paid_amount
            FROM baux l JOIN biens p ON p.id=l.bien_id JOIN locataires t ON t.id=l.locataire_id
-           WHERE l.actif=TRUE AND l.date_debut <= LAST_DAY(:month)
+           WHERE l.date_debut <= LAST_DAY(:month)
              AND (l.date_fin IS NULL OR l.date_fin >= :month)
            ORDER BY p.nom, t.nom""",
         {"month": first_day(month)},
+    )
+
+
+def allocations_caf_mensuelles(month: date) -> pd.DataFrame:
+    """Retourne la ventilation CAF réellement créditée pour un mois donné."""
+    return query(
+        """SELECT l.id AS bail_id, p.nom AS property_name, t.prenom AS first_name, t.nom AS last_name,
+                  COALESCE(t.montant_caf_mensuel, 0) AS caf_planned,
+                  COALESCE((SELECT SUM(pa.montant) FROM paiements pa
+                            WHERE pa.bail_id=l.id AND pa.origine_paiement='CAF'
+                              AND pa.mois_concerne=:month), 0) AS caf_paid
+           FROM baux l JOIN biens p ON p.id=l.bien_id JOIN locataires t ON t.id=l.locataire_id
+           WHERE l.date_debut <= LAST_DAY(:month)
+             AND (l.date_fin IS NULL OR l.date_fin >= :month)
+           ORDER BY p.nom, t.nom""",
+        {"month": first_day(month)},
+    )
+
+
+def ajuster_allocations_caf(mois: date, allocations: dict[int, float], date_paiement: date) -> int:
+    """Ajuste la CAF créditée, bail par bail, sans écraser les rapprochements bancaires.
+
+    Chaque modification ajoute uniquement l'écart nécessaire par rapport au
+    total déjà enregistré pour le mois. L'historique bancaire reste donc lisible
+    et les ajustements successifs sont traçables dans le compte locatif.
+    """
+    mois = first_day(mois)
+    changes = 0
+    with get_engine().begin() as conn:
+        for bail_id, target in allocations.items():
+            current = conn.execute(text(
+                """SELECT COALESCE(SUM(montant), 0) FROM paiements
+                   WHERE bail_id=:bail_id AND origine_paiement='CAF' AND mois_concerne=:month"""
+            ), {"bail_id": int(bail_id), "month": mois}).scalar()
+            delta = round(float(target) - float(current or 0), 2)
+            if abs(delta) < 0.005:
+                continue
+            conn.execute(text(
+                """INSERT INTO paiements (bail_id,date_paiement,montant,origine_paiement,reference,mois_concerne)
+                   VALUES (:bail_id,:payment_date,:amount,'CAF',:reference,:month)"""
+            ), {"bail_id": int(bail_id), "payment_date": date_paiement, "amount": delta,
+                "month": mois, "reference": f"Ajustement CAF — {mois.strftime('%m/%Y')}"})
+            changes += 1
+    return changes
+
+
+def comptes_locatifs(locataire_id: int | None = None) -> pd.DataFrame:
+    """Retourne le solde complet de chaque compte de bail.
+
+    Un montant négatif correspond à une somme restant à régulariser par le
+    locataire ; un montant positif est une avance disponible sur son compte.
+    """
+    where = "WHERE t.id=:tenant_id" if locataire_id is not None else ""
+    params = {"tenant_id": locataire_id} if locataire_id is not None else {}
+    return query(
+        f"""SELECT l.id, l.locataire_id, l.actif AS active, p.nom AS property_name,
+                   p.type_bien AS property_type, t.prenom AS first_name, t.nom AS last_name,
+                   COALESCE((SELECT SUM(e.montant) FROM echeances_locatives e WHERE e.bail_id=l.id), 0) AS debits,
+                   COALESCE((SELECT SUM(pa.montant) FROM paiements pa WHERE pa.bail_id=l.id), 0) AS credits
+            FROM baux l JOIN biens p ON p.id=l.bien_id JOIN locataires t ON t.id=l.locataire_id
+            {where}
+            ORDER BY p.nom, t.nom, l.date_debut""",
+        params,
+    ).assign(
+        balance=lambda data: data["credits"].astype(float) - data["debits"].astype(float),
+        amount_to_receive=lambda data: (data["debits"].astype(float) - data["credits"].astype(float)).clip(lower=0),
+    )
+
+
+def ecritures_compte_bail(bail_id: int) -> pd.DataFrame:
+    """Liste chronologique des débits et crédits d'un compte de bail."""
+    return query(
+        """SELECT date_ecriture AS date, nature, libelle, debit, credit, reference
+           FROM (
+                SELECT e.date_echeance AS date_ecriture, 'Débit' AS nature,
+                       e.libelle, e.montant AS debit, 0 AS credit, '' AS reference, e.id AS ordre
+                FROM echeances_locatives e WHERE e.bail_id=:bail_id
+                UNION ALL
+                SELECT p.date_paiement AS date_ecriture, 'Crédit' AS nature,
+                       CONCAT('Règlement ', p.origine_paiement), 0 AS debit, p.montant AS credit,
+                       COALESCE(p.reference, '') AS reference, p.id AS ordre
+                FROM paiements p WHERE p.bail_id=:bail_id
+           ) AS ecritures
+           ORDER BY date_ecriture DESC, ordre DESC""",
+        {"bail_id": bail_id},
     )
 
 

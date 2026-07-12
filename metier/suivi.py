@@ -11,9 +11,9 @@ def enrichir_suivi_mensuel(locations: pd.DataFrame) -> pd.DataFrame:
         suivi["due_amount"].astype(float) - suivi["paid_amount"].astype(float)
     ).clip(lower=0)
     suivi["statut"] = suivi.apply(
-        lambda row: "À jour" if row.paid_amount >= row.due_amount
-        else ("Partiel" if row.paid_amount > 0 else "Impayé"),
+        lambda row: "Aucune échéance" if row.due_amount <= 0
+        else ("À jour" if row.paid_amount >= row.due_amount
+              else ("Partiel" if row.paid_amount > 0 else "Impayé")),
         axis=1,
     )
     return suivi
-
