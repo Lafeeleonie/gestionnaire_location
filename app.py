@@ -86,6 +86,19 @@ def month_label(value: date) -> str:
     return f"{months[value.month - 1]} {value.year}"
 
 
+def afficher_tableau(data: pd.DataFrame, **kwargs) -> None:
+    """Affiche les dates des tableaux au format français sans modifier les données."""
+    column_config = dict(kwargs.pop("column_config", {}) or {})
+    for column in data.columns:
+        values = data[column].dropna()
+        is_date = pd.api.types.is_datetime64_any_dtype(data[column]) or (
+            not values.empty and values.map(lambda value: isinstance(value, (date, pd.Timestamp))).all()
+        )
+        if is_date:
+            column_config.setdefault(column, st.column_config.DateColumn(format="DD/MM/YYYY"))
+    st.dataframe(data, column_config=column_config, **kwargs)
+
+
 def afficher_ecritures_compte(bail_id: int, key_suffix: str = "") -> None:
     """Affiche le grand livre d'un compte, des écritures récentes aux plus anciennes."""
     ecritures = ecritures_compte_bail(bail_id)
@@ -96,7 +109,7 @@ def afficher_ecritures_compte(bail_id: int, key_suffix: str = "") -> None:
         "date": "Date", "nature": "Nature", "libelle": "Libellé", "debit": "Débit",
         "credit": "Crédit", "reference": "Référence",
     })
-    st.dataframe(
+    afficher_tableau(
         affichage, hide_index=True, width="stretch",
         column_config={
             "Débit": st.column_config.NumberColumn(format="%.2f €"),
@@ -170,7 +183,7 @@ def dashboard() -> None:
                 "paid_amount": "Crédit", "restant": "Reste", "statut": "Statut",
             })
             st.subheader("Situation du mois")
-            st.dataframe(view[["Appartement", "Type", "Locataire", "Débit", "Crédit", "Reste", "Statut"]], hide_index=True, width="stretch", column_config={
+            afficher_tableau(view[["Appartement", "Type", "Locataire", "Débit", "Crédit", "Reste", "Statut"]], hide_index=True, width="stretch", column_config={
                 "Débit": st.column_config.NumberColumn(format="%.2f €"), "Crédit": st.column_config.NumberColumn(format="%.2f €"), "Reste": st.column_config.NumberColumn(format="%.2f €"),
             })
 
@@ -190,7 +203,7 @@ def dashboard() -> None:
             "debits": "Débits", "credits": "Crédits", "balance": "Solde", "amount_to_receive": "À recevoir",
         })
         st.caption("Récapitulatif complet des comptes")
-        st.dataframe(property_view[["Locataire", "Débits", "Crédits", "Solde", "À recevoir"]], hide_index=True, width="stretch", column_config={
+        afficher_tableau(property_view[["Locataire", "Débits", "Crédits", "Solde", "À recevoir"]], hide_index=True, width="stretch", column_config={
             "Débits": st.column_config.NumberColumn(format="%.2f €"), "Crédits": st.column_config.NumberColumn(format="%.2f €"), "Solde": st.column_config.NumberColumn(format="%.2f €"), "À recevoir": st.column_config.NumberColumn(format="%.2f €"),
         })
         lease_id = st.selectbox("Voir les écritures du compte", property_data.id.tolist(), format_func=lambda value: f"{property_data.loc[property_data.id == value, 'first_name'].iloc[0]} {property_data.loc[property_data.id == value, 'last_name'].iloc[0]}", key="dashboard_property_ledger")
@@ -205,7 +218,7 @@ def dashboard() -> None:
             outstanding["Locataire"] = outstanding.first_name + " " + outstanding.last_name
             outstanding = outstanding.rename(columns={"property_name": "Appartement", "debits": "Débits", "credits": "Crédits", "amount_to_receive": "À relancer"})
             st.warning(f"{len(outstanding)} location(s) demandent un suivi.")
-            st.dataframe(outstanding[["Appartement", "Locataire", "Débits", "Crédits", "À relancer"]], hide_index=True, width="stretch", column_config={
+            afficher_tableau(outstanding[["Appartement", "Locataire", "Débits", "Crédits", "À relancer"]], hide_index=True, width="stretch", column_config={
                 "Débits": st.column_config.NumberColumn(format="%.2f €"), "Crédits": st.column_config.NumberColumn(format="%.2f €"), "À relancer": st.column_config.NumberColumn(format="%.2f €"),
             })
 
@@ -249,7 +262,7 @@ def properties() -> None:
                 "name": "Nom", "property_type": "Type", "address": "Adresse",
                 "floor": "Étage", "dpe": "DPE", "base_rent": "Loyer de base", "postal_code": "Code postal", "city": "Ville", "surface": "Surface m²", "active": "Actif",
             })
-            st.dataframe(display, hide_index=True, width="stretch")
+            afficher_tableau(display, hide_index=True, width="stretch")
             choice = st.selectbox(
                 "Voir l'historique d'un appartement", existing.id.tolist(),
                 format_func=lambda value: existing.loc[existing.id == value, "name"].iloc[0],
@@ -264,7 +277,7 @@ def properties() -> None:
                    WHERE b.bien_id=:id ORDER BY b.date_debut DESC""", {"id": int(choice)}
             )
             st.caption("Occupations")
-            st.dataframe(leases_history, hide_index=True, width="stretch")
+            afficher_tableau(leases_history, hide_index=True, width="stretch")
             payments_history = query(
                 """SELECT p.date_paiement AS date, CONCAT(t.prenom, ' ', t.nom) AS locataire,
                           p.montant, p.origine_paiement AS origine, p.mois_concerne AS mois, p.reference
@@ -272,7 +285,7 @@ def properties() -> None:
                    WHERE b.bien_id=:id ORDER BY p.date_paiement DESC""", {"id": int(choice)}
             )
             st.caption("Règlements reçus")
-            st.dataframe(payments_history, hide_index=True, width="stretch")
+            afficher_tableau(payments_history, hide_index=True, width="stretch")
 
     with create_tab:
         with st.form("property_create", clear_on_submit=True):
@@ -459,7 +472,7 @@ def tenants() -> None:
                 "first_name": "Prénom", "last_name": "Nom", "birth_date": "Date de naissance",
                 "birth_country": "Pays de naissance", "current_address": "Adresse", "active": "Actif",
             })
-            st.dataframe(display, hide_index=True, width="stretch")
+            afficher_tableau(display, hide_index=True, width="stretch")
             target = st.selectbox(
                 "Consulter les documents d'un locataire", existing.id.tolist(),
                 format_func=lambda value: f"{existing.loc[existing.id == value, 'first_name'].iloc[0]} {existing.loc[existing.id == value, 'last_name'].iloc[0]}",
@@ -475,7 +488,7 @@ def tenants() -> None:
                 c2.metric("Crédits cumulés", euro(accounts.credits.sum()), border=True)
                 c3.metric("Solde du compte", euro(accounts.balance.sum()), border=True)
                 resume = accounts.rename(columns={"property_name": "Appartement", "debits": "Débits", "credits": "Crédits", "balance": "Solde", "amount_to_receive": "À régulariser"})
-                st.dataframe(resume[["Appartement", "Débits", "Crédits", "Solde", "À régulariser"]], hide_index=True, width="stretch", column_config={
+                afficher_tableau(resume[["Appartement", "Débits", "Crédits", "Solde", "À régulariser"]], hide_index=True, width="stretch", column_config={
                     "Débits": st.column_config.NumberColumn(format="%.2f €"), "Crédits": st.column_config.NumberColumn(format="%.2f €"), "Solde": st.column_config.NumberColumn(format="%.2f €"), "À régulariser": st.column_config.NumberColumn(format="%.2f €"),
                 })
                 lease_id = st.selectbox("Voir les écritures du bail", accounts.id.tolist(), format_func=lambda value: accounts.loc[accounts.id == value, "property_name"].iloc[0], key="tenant_account_lease")
@@ -593,7 +606,7 @@ def leases() -> None:
                 "property_name": "Bien", "start_date": "Début", "end_date": "Fin",
                 "monthly_rent": "Loyer", "monthly_charges": "Charges", "notice_received_date": "Préavis reçu",
             })
-            st.dataframe(display[["Statut", "Bien", "Locataire", "Début", "Fin", "Loyer", "Charges", "Préavis reçu"]], hide_index=True, width="stretch")
+            afficher_tableau(display[["Statut", "Bien", "Locataire", "Début", "Fin", "Loyer", "Charges", "Préavis reçu"]], hide_index=True, width="stretch")
 
 
     with create_tab:
@@ -798,7 +811,7 @@ def leases() -> None:
                 "monthly_rent": "Loyer", "monthly_charges": "Charges", "notice_received_date": "Préavis reçu",
                 "notice_end_date": "Fin théorique préavis", "notice_author": "Auteur préavis", "end_reason": "Motif de fin",
             })
-            st.dataframe(display[["Statut", "Logement", "Adresse", "Locataire", "Début", "Fin effective", "Loyer", "Charges", "Préavis reçu", "Fin théorique préavis", "Auteur préavis", "Motif de fin"]], hide_index=True, width="stretch")
+            afficher_tableau(display[["Statut", "Logement", "Adresse", "Locataire", "Début", "Fin effective", "Loyer", "Charges", "Préavis reçu", "Fin théorique préavis", "Auteur préavis", "Motif de fin"]], hide_index=True, width="stretch")
 
 
 def rent_revisions() -> None:
@@ -868,7 +881,7 @@ def rent_revisions() -> None:
             st.info("Aucune révision enregistrée.")
         else:
             display = revisions.rename(columns={"property_name": "Bien", "first_name": "Prénom", "last_name": "Nom", "date_revision": "Date de révision", "date_effet": "Date d'effet", "loyer_avant": "Loyer avant", "loyer_apres": "Loyer après", "variation": "Variation", "statut": "Statut"})
-            st.dataframe(display[["Bien", "Prénom", "Nom", "Date de révision", "Date d'effet", "Loyer avant", "Loyer après", "Variation", "Statut"]], hide_index=True, width="stretch", column_config={"Loyer avant": st.column_config.NumberColumn(format="%.2f €"), "Loyer après": st.column_config.NumberColumn(format="%.2f €"), "Variation": st.column_config.NumberColumn(format="%.2f €")})
+            afficher_tableau(display[["Bien", "Prénom", "Nom", "Date de révision", "Date d'effet", "Loyer avant", "Loyer après", "Variation", "Statut"]], hide_index=True, width="stretch", column_config={"Loyer avant": st.column_config.NumberColumn(format="%.2f €"), "Loyer après": st.column_config.NumberColumn(format="%.2f €"), "Variation": st.column_config.NumberColumn(format="%.2f €")})
             revision_id = st.selectbox("Gérer une révision", revisions.id.tolist(), format_func=lambda value: f"{revisions.loc[revisions.id == value, 'property_name'].iloc[0]} — {revisions.loc[revisions.id == value, 'date_effet'].iloc[0].strftime('%d/%m/%Y')}", key="revision_history")
             revision = revisions[revisions.id == revision_id].iloc[0]
             details_sci = organisation()
@@ -892,7 +905,7 @@ def rent_revisions() -> None:
     with index_tab:
         st.caption("Les valeurs initiales proviennent de l'INSEE. Ajoutez chaque nouvelle publication pour préparer les prochaines révisions.")
         values = indices_irl()
-        st.dataframe(values, hide_index=True, width="stretch", column_config={"valeur": st.column_config.NumberColumn("Valeur IRL", format="%.2f")})
+        afficher_tableau(values, hide_index=True, width="stretch", column_config={"valeur": st.column_config.NumberColumn("Valeur IRL", format="%.2f")})
         with st.form("new_irl"):
             c1, c2, c3, c4 = st.columns(4)
             zone = c1.selectbox("Zone", ZONES_IRL)
@@ -999,7 +1012,7 @@ def import_bank() -> None:
                 st.warning("Le fichier ne contient aucune ligne.")
                 return
             st.caption("Aperçu du fichier lu")
-            st.dataframe(raw.head(10), hide_index=True, width="stretch")
+            afficher_tableau(raw.head(10), hide_index=True, width="stretch")
 
             columns = list(raw.columns)
             normal_columns = {col: normalise(col) for col in columns}
@@ -1097,7 +1110,7 @@ def import_bank() -> None:
             st.info("Aucun relevé enregistré.")
         else:
             display = saved.rename(columns={"nom_fichier": "Fichier", "date_debut": "Début", "date_fin": "Fin", "nombre_operations": "Crédits lus", "total_credits": "Total crédits", "cree_le": "Enregistré le"})
-            st.dataframe(display[["Fichier", "Début", "Fin", "Crédits lus", "Total crédits", "Enregistré le"]], hide_index=True, width="stretch")
+            afficher_tableau(display[["Fichier", "Début", "Fin", "Crédits lus", "Total crédits", "Enregistré le"]], hide_index=True, width="stretch")
             selected_id = st.selectbox("Consulter un relevé", saved.id.tolist(), format_func=lambda value: saved.loc[saved.id == value, "nom_fichier"].iloc[0], key="saved_bank_statement")
             selected = saved[saved.id == selected_id].iloc[0]
             racine_releves = (Path(__file__).resolve().parent / "data" / "releves_bancaires").resolve()
@@ -1107,7 +1120,7 @@ def import_bank() -> None:
                 try:
                     raw = lire_releve_csv(contenu)
                     st.caption(f"Colonnes détectées : {selected.colonnes}")
-                    st.dataframe(raw, hide_index=True, width="stretch")
+                    afficher_tableau(raw, hide_index=True, width="stretch")
                     with st.expander("Continuer le rapprochement de ce relevé", expanded=True):
                         columns = list(raw.columns)
                         normal_columns = {col: normalise(col) for col in columns}
