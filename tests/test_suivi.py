@@ -1,13 +1,28 @@
 from datetime import date
 import unittest
+from unittest.mock import Mock, patch
 
 import pandas as pd
 
-from metier.database import _next_month, _payment_due_date
+from metier.database import _next_month, _payment_due_date, terminer_bail
 from metier.suivi import enrichir_suivi_mensuel, preparer_grand_livre
 
 
 class SuiviTests(unittest.TestCase):
+    def test_terminer_bail_utilise_le_moteur_configure(self):
+        connection = Mock()
+        context = Mock()
+        context.__enter__ = Mock(return_value=connection)
+        context.__exit__ = Mock(return_value=False)
+        engine = Mock()
+        engine.begin.return_value = context
+
+        with patch("metier.database.get_engine", return_value=engine):
+            terminer_bail(1, date(2026, 7, 31), None, None, None, None, None, None)
+
+        engine.begin.assert_called_once()
+        self.assertEqual(connection.execute.call_count, 2)
+
     def test_echeance_du_premier_mois_ne_precede_pas_le_debut_du_bail(self):
         self.assertEqual(
             _payment_due_date(date(2026, 7, 1), date(2026, 7, 18), 5),

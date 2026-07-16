@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import re
+import hmac
 from calendar import monthrange
 from datetime import date
 from hashlib import sha256
@@ -24,6 +25,27 @@ from metier.revision_loyer import ZONES_IRL, calculer_loyer_revise, en_date, ver
 from metier.suivi import enrichir_suivi_mensuel, preparer_grand_livre
 
 st.set_page_config(page_title="Gestion Location", page_icon="🏠", layout="wide")
+
+
+def exiger_authentification() -> None:
+    """Protège les données personnelles lorsque l'application est accessible en réseau."""
+    password = os.getenv("APP_PASSWORD", "")
+    if not password:
+        st.error("APP_PASSWORD est obligatoire. Définissez un mot de passe fort dans le fichier .env avant de démarrer l'application.")
+        st.stop()
+    if st.session_state.get("authenticated"):
+        return
+    st.title("Gestion Location")
+    st.info("Authentification requise")
+    with st.form("login"):
+        submitted_password = st.text_input("Mot de passe", type="password")
+        submitted = st.form_submit_button("Ouvrir l'application", type="primary")
+    if submitted:
+        if hmac.compare_digest(submitted_password, password):
+            st.session_state["authenticated"] = True
+            st.rerun()
+        st.error("Mot de passe incorrect.")
+    st.stop()
 
 
 def euro(value) -> str:
@@ -90,6 +112,8 @@ def setup() -> bool:
     return True
 
 
+exiger_authentification()
+
 try:
     setup()
     # Cette vérification reste hors cache afin de détecter un nouveau mois même
@@ -97,7 +121,8 @@ try:
     creer_echeances_locatives()
 except Exception as exc:
     st.error("Connexion à MariaDB impossible. Vérifiez le fichier .env, le réseau et les droits MariaDB.")
-    st.code(str(exc))
+    if os.getenv("APP_DEBUG", "").lower() == "true":
+        st.code(str(exc))
     st.stop()
 
 st.title("🏠 Gestion Location")
@@ -695,11 +720,11 @@ def leases() -> None:
                 if pdf:
                     filename = re.sub(r"[^a-zA-Z0-9_-]", "_", str(bail_document.property_name))
                     document_filename = f"bail_{filename}_{mode}.pdf"
-                    classer_document_locatif(
-                        int(document_bail), int(bail_document.locataire_id), bail_document.first_name,
-                        bail_document.last_name, "baux", document_filename, pdf,
-                    )
-                    st.download_button(f"Télécharger le bail {mode_label.lower()} PDF", data=pdf, file_name=f"bail_{filename}_{mode}.pdf", mime="application/pdf", type="primary")
+                    if st.download_button(f"Télécharger le bail {mode_label.lower()} PDF", data=pdf, file_name=f"bail_{filename}_{mode}.pdf", mime="application/pdf", type="primary"):
+                        classer_document_locatif(
+                            int(document_bail), int(bail_document.locataire_id), bail_document.first_name,
+                            bail_document.last_name, "baux", document_filename, pdf,
+                        )
                     if mode == "final" and st.button("Archiver définitivement ce bail"):
                         archiver_bail_final(int(document_bail), template.identifier, mode, report["hash"], pdf, report)
                         st.success("Bail final archivé avec son hash et sa version juridique.")
@@ -853,8 +878,8 @@ def rent_revisions() -> None:
                 pdf = make_revision_letter(revision, revision, details_sci)
                 bail_info = query("SELECT locataire_id FROM baux WHERE id=:id", {"id": int(revision.bail_id)}).iloc[0]
                 document_filename = f"revision_loyer_{revision_id}.pdf"
-                classer_document_locatif(int(revision.bail_id), int(bail_info.locataire_id), revision.first_name, revision.last_name, "revisions_loyer", document_filename, pdf)
-                st.download_button("Télécharger la lettre de révision PDF", data=pdf, file_name=document_filename, mime="application/pdf", type="primary")
+                if st.download_button("Télécharger la lettre de révision PDF", data=pdf, file_name=document_filename, mime="application/pdf", type="primary"):
+                    classer_document_locatif(int(revision.bail_id), int(bail_info.locataire_id), revision.first_name, revision.last_name, "revisions_loyer", document_filename, pdf)
             c1, c2 = st.columns(2)
             if revision.statut == "Brouillon" and c1.button("Marquer la lettre comme préparée"):
                 marquer_lettre_preparee(int(revision_id))
@@ -1198,12 +1223,12 @@ def receipts() -> None:
     pdf = make_receipt(lease, month, details_sci)
     filename = re.sub(r"[^a-zA-Z0-9_-]", "_", str(lease.property_name))
     document_filename = f"quittance_{filename}_{month.strftime('%Y_%m')}.pdf"
-    classer_document_locatif(int(lease.id), int(lease.locataire_id), lease.first_name, lease.last_name, "quittances", document_filename, pdf)
-    st.download_button(
+    if st.download_button(
         "Télécharger la quittance PDF", data=pdf,
         file_name=document_filename,
         mime="application/pdf", type="primary",
-    )
+    ):
+        classer_document_locatif(int(lease.id), int(lease.locataire_id), lease.first_name, lease.last_name, "quittances", document_filename, pdf)
 
 
 def settings_sci() -> None:

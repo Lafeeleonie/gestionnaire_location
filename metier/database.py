@@ -10,19 +10,29 @@ from functools import lru_cache
 
 import pandas as pd
 from dotenv import load_dotenv
-from sqlalchemy import create_engine, text
+from sqlalchemy import URL, create_engine, text
 from sqlalchemy.engine import Engine
 
 load_dotenv()
 
 
-def _database_url() -> str:
-    host = os.getenv("DB_HOST", "192.168.1.250")
+def _database_url() -> URL:
+    host = os.getenv("DB_HOST", "").strip()
     port = os.getenv("DB_PORT", "3306")
-    name = os.getenv("DB_NAME", "location")
-    user = os.getenv("DB_USER", "location_user")
+    name = os.getenv("DB_NAME", "").strip()
+    user = os.getenv("DB_USER", "").strip()
     password = os.getenv("DB_PASSWORD", "")
-    return f"mysql+pymysql://{user}:{password}@{host}:{port}/{name}?charset=utf8mb4"
+    missing = [key for key, value in (("DB_HOST", host), ("DB_NAME", name), ("DB_USER", user), ("DB_PASSWORD", password)) if not value]
+    if missing:
+        raise RuntimeError(f"Variables .env manquantes : {', '.join(missing)}")
+    try:
+        port_number = int(port)
+    except ValueError as exc:
+        raise RuntimeError("DB_PORT doit être un nombre entier.") from exc
+    return URL.create(
+        "mysql+pymysql", username=user, password=password, host=host,
+        port=port_number, database=name, query={"charset": "utf8mb4"},
+    )
 
 
 @lru_cache(maxsize=1)
@@ -568,7 +578,7 @@ def terminer_bail(bail_id: int, date_fin: date, date_reception_preavis: date | N
                   mode_reception_preavis: str | None, auteur_preavis: str | None,
                   date_fin_preavis: date | None, motif_fin: str | None, notes_fin: str | None) -> None:
     """Archive les informations de départ, clôture le bail et conserve le dernier loyer du bien."""
-    with engine.begin() as conn:
+    with get_engine().begin() as conn:
         conn.execute(text("""UPDATE baux SET actif=FALSE, date_fin=:date_fin,
                             date_reception_preavis=:date_reception_preavis,
                             mode_reception_preavis=:mode_reception_preavis, auteur_preavis=:auteur_preavis,
