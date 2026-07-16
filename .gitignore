@@ -13,4 +13,5 @@ exports/
 data/
 *.xlsx
 *.csv
-.agents\skills/developing-with-streamlit/
+.agents/
+instruction.txt
