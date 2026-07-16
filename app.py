@@ -17,6 +17,7 @@ from metier.database import (
     annexes_du_bail, archiver_bail_final, dernier_indice_irl, marquer_lettre_preparee, organisation, property_options, query, sauvegarder_annexe_bail, sauvegarder_diagnostic_dpe, sauvegarder_organisation, scalar, terminer_bail, tenant_options, enregistrer_document_locataire, enregistrer_document_locatif, documents_du_locataire, enregistrer_releve_bancaire, releves_bancaires_enregistres,
 )
 from metier.bail import AnnexData, calculer_premiere_echeance_prorata, generate_lease_document
+from metier.authentification import NOM_COOKIE_SESSION, creer_jeton_souvenir, jeton_session_valide
 from metier.documents import sauvegarder_document_locatif, sauvegarder_releve_bancaire
 from metier.quittances import make_receipt, make_revision_letter
 from metier.rapprochement import est_virement_caf, identifiant_transaction, lire_dates, lire_operations_positives, normalise, proposition_bail, repartition_caf_collective
@@ -26,6 +27,39 @@ from metier.suivi import enrichir_suivi_mensuel, preparer_grand_livre
 
 st.set_page_config(page_title="Gestion Location", page_icon="🏠", layout="wide")
 
+_SESSION_BROWSER = st.components.v2.component(
+    "gestion_location_session_browser",
+    js="""
+export default function(component) {
+  const { data, setTriggerValue } = component
+  const action = data?.action
+  if (!action) return
+  const options = { method: action === "remember" ? "POST" : "DELETE", credentials: "same-origin" }
+  if (action === "remember") {
+    options.headers = { "Content-Type": "application/json" }
+    options.body = JSON.stringify({ grant: data.grant })
+  }
+  fetch("/auth/session", options)
+    .then(response => {
+      if (!response.ok) throw new Error("Session non enregistrée")
+      setTriggerValue("completed", action)
+    })
+    .catch(() => setTriggerValue("completed", "error"))
+}
+""",
+)
+
+
+def synchroniser_session_navigateur(action: str, grant: str = "") -> str | None:
+    """Demande au point d'entrée ASGI de créer ou supprimer le cookie HttpOnly."""
+    result = _SESSION_BROWSER(
+        key="browser_session",
+        data={"action": action, "grant": grant},
+        height=0,
+        on_completed_change=lambda: None,
+    )
+    return getattr(result, "completed", None)
+
 
 def exiger_authentification() -> None:
     """Protège les données personnelles lorsque l'application est accessible en réseau."""
@@ -33,16 +67,42 @@ def exiger_authentification() -> None:
     if not password:
         st.error("APP_PASSWORD est obligatoire. Définissez un mot de passe fort dans le fichier .env avant de démarrer l'application.")
         st.stop()
+    session_cookie = st.context.cookies.get(NOM_COOKIE_SESSION, "")
+    if session_cookie and jeton_session_valide(session_cookie):
+        st.session_state["authenticated"] = True
+
+    if st.session_state.get("logout_pending"):
+        completed = synchroniser_session_navigateur("logout")
+        if completed == "logout":
+            st.session_state.clear()
+            st.rerun()
+        if completed == "error":
+            st.error("La fermeture de session a échoué. Réessayez.")
+        else:
+            st.info("Fermeture de session en cours…")
+        st.stop()
+
     if st.session_state.get("authenticated"):
+        grant = st.session_state.get("remember_grant", "")
+        if grant:
+            completed = synchroniser_session_navigateur("remember", grant)
+            if completed == "remember":
+                st.session_state.pop("remember_grant", None)
+            elif completed == "error":
+                st.session_state.pop("remember_grant", None)
+                st.warning("La session n'a pas pu être mémorisée dans ce navigateur.")
         return
     st.title("Gestion Location")
     st.info("Authentification requise")
     with st.form("login"):
-        submitted_password = st.text_input("Mot de passe", type="password")
+        submitted_password = st.text_input("Mot de passe", type="password", key="login_password")
+        remember = st.checkbox("Se souvenir de moi pendant 30 jours", value=True)
         submitted = st.form_submit_button("Ouvrir l'application", type="primary")
     if submitted:
         if hmac.compare_digest(submitted_password, password):
             st.session_state["authenticated"] = True
+            if remember:
+                st.session_state["remember_grant"] = creer_jeton_souvenir()
             st.rerun()
         st.error("Mot de passe incorrect.")
     st.stop()
@@ -144,6 +204,9 @@ PAGES = ["Tableau de bord", "Appartements", "Locataires", "Locations", "Révisio
 page_dans_url = st.query_params.get("page", PAGES[0])
 page_dans_url = page_dans_url if page_dans_url in PAGES else PAGES[0]
 st.sidebar.markdown("### Navigation")
+if st.sidebar.button("Se déconnecter", icon=":material/logout:", width="stretch"):
+    st.session_state["logout_pending"] = True
+    st.rerun()
 page = page_dans_url
 for item in PAGES:
     if st.sidebar.button(item, key=f"nav_{item}", width="stretch",

@@ -34,6 +34,7 @@ DB_NAME=location
 DB_USER=location_user
 DB_PASSWORD=un-mot-de-passe-mariadb-fort-et-unique
 APP_PASSWORD=un-mot-de-passe-application-long-et-unique
+APP_SESSION_SECRET=une-cle-de-session-longue-et-unique
 APP_PORT=8501
 ```
 
@@ -51,7 +52,7 @@ Adaptez l'hôte de l'utilisateur (`localhost`, une IP précise ou le sous-résea
 Lancez l'application avec `run_location.bat` sous Windows, ou :
 
 ```powershell
-.\.venv\Scripts\python.exe -m streamlit run app.py --server.port 8501
+.\.venv\Scripts\python.exe -m streamlit run asgi_app.py --server.port 8501
 ```
 
 Ouvrez `http://localhost:8501`, puis saisissez `APP_PASSWORD`. Au premier démarrage, les tables et les indices IRL initiaux sont créés. Les coordonnées de la SCI se renseignent dans **Paramètres SCI**.
@@ -84,6 +85,7 @@ La pile crée un dump MariaDB compressé au démarrage puis toutes les 24 h dans
 
 - Conservez le port sur `127.0.0.1` ou une IP LAN choisie. Ne publiez pas l'application directement sur Internet.
 - Pour un accès distant, privilégiez un VPN ou un reverse proxy avec HTTPS et une authentification supplémentaire. Le mot de passe intégré est une protection minimale, pas une gestion complète d'utilisateurs ou de rôles.
+- L'option « Se souvenir de moi » crée un cookie de session signé, `HttpOnly`, valable 30 jours. Définissez une `APP_SESSION_SECRET` longue et unique ; activez `APP_COOKIE_SECURE=true` dès que le reverse proxy utilise HTTPS.
 - Limitez les droits du dossier `data/` au compte qui exécute l'application/Docker ; chiffrez le disque et les sauvegardes si elles quittent le poste.
 - Les fichiers téléversés sont stockés dans `data/`, les DPE sont aussi stockés en base. Ne partagez pas ce dossier ni un dump MariaDB.
 - `APP_DEBUG` reste désactivé par défaut : ne le passez à `true` que temporairement pendant un diagnostic local.
@@ -138,7 +140,7 @@ FLUSH PRIVILEGES;
 Start the app with `run_location.bat` on Windows or:
 
 ```powershell
-.\.venv\Scripts\python.exe -m streamlit run app.py --server.port 8501
+.\.venv\Scripts\python.exe -m streamlit run asgi_app.py --server.port 8501
 ```
 
 Visit `http://localhost:8501` and enter `APP_PASSWORD`. Configure the landlord details in **Paramètres SCI** after the first start.
@@ -153,7 +155,7 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
-Use `DB_HOST=host.docker.internal` for MariaDB running on the Docker host, or the remote database DNS name/IP otherwise. Grant access only to the required host or Docker subnet. `DATA_DIR=./data` persists documents, bank statements, and database backups; choose a protected writable absolute host path if you move it. Dockge can deploy the same `compose.yaml` from this folder.
+Use `DB_HOST=host.docker.internal` for MariaDB running on the Docker host, or the remote database DNS name/IP otherwise. Grant access only to the required host or Docker subnet. `DATA_DIR=./data` persists documents, bank statements, and database backups; choose a protected writable absolute host path if you move it. Dockge can deploy the same `compose.yaml` from this folder. Set a long, unique `APP_SESSION_SECRET`; the optional “Remember me” session lasts 30 days and uses an `HttpOnly` signed cookie. Set `APP_COOKIE_SECURE=true` when serving the app over HTTPS.
 
 ### Security, backup, and updates
 

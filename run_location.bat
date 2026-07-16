@@ -20,5 +20,5 @@ for /f "usebackq tokens=1,* delims==" %%A in (".env") do (
   if /I "%%A"=="APP_PORT" set "APP_PORT=%%B"
 )
 
-".venv\Scripts\python.exe" -m streamlit run app.py --server.port "%APP_PORT%"
+".venv\Scripts\python.exe" -m streamlit run asgi_app.py --server.port "%APP_PORT%"
 endlocal
