@@ -62,6 +62,14 @@ def make_receipt(lease, month: date, organisation: dict, issue_date: date | None
     pdf.drawString(2.3 * cm, y - 1.2 * cm, f"Loyer hors charges : {_euro(lease['monthly_rent'])}")
     if float(lease["monthly_charges"] or 0) != 0:
         pdf.drawString(8.5 * cm, y - 1.2 * cm, f"Charges : {_euro(lease['monthly_charges'])}")
+    # Aide au logement versée directement au bailleur (tiers payant) : son
+    # montant doit apparaître sur la quittance, à côté de la part du locataire.
+    caf = lease.get("caf_paid", 0) if hasattr(lease, "get") else 0
+    caf = 0.0 if caf is None or caf != caf else float(caf)
+    if caf > 0.005:
+        total = float(lease["monthly_rent"] or 0) + float(lease["monthly_charges"] or 0)
+        pdf.drawString(2.3 * cm, y - 1.7 * cm, f"Dont aide au logement versée par la CAF : {_euro(caf)}")
+        pdf.drawString(2.3 * cm, y - 2.15 * cm, f"Dont part réglée par le locataire : {_euro(max(total - caf, 0))}")
 
     y -= 4.0 * cm
     pdf.setFont("Helvetica", 10)

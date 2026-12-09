@@ -126,6 +126,32 @@ def _migrer_noms_anglophones(conn) -> None:
             conn.execute(text(f"ALTER TABLE `{table}` ADD COLUMN `{colonne}` {definition}"))
 
 
+def _migrer_caf_vers_previsions(conn) -> None:
+    """Reprend une seule fois le montant CAF des fiches locataires dans l'historique par bail.
+
+    L'ancien champ ``locataires.montant_caf_mensuel`` est conservé tel quel
+    (aucune donnée supprimée) mais n'est plus utilisé par l'application.
+    """
+    nom = "caf_previsions_depuis_locataires"
+    if conn.execute(text("SELECT COUNT(*) FROM migrations_appliquees WHERE nom=:nom"), {"nom": nom}).scalar():
+        return
+    conn.execute(text(
+        """INSERT IGNORE INTO caf_previsions (bail_id, mois_effet, montant, notes)
+           SELECT b.id, DATE_SUB(b.date_debut, INTERVAL DAYOFMONTH(b.date_debut) - 1 DAY),
+                  t.montant_caf_mensuel, 'Reprise du montant de la fiche locataire'
+           FROM baux b JOIN locataires t ON t.id=b.locataire_id
+           WHERE t.montant_caf_mensuel > 0"""
+    ))
+    conn.execute(text("INSERT INTO migrations_appliquees (nom) VALUES (:nom)"), {"nom": nom})
+
+
+def _sql_caf_prevue(alias_bail: str, parametre_mois: str) -> str:
+    """Sous-requête du montant CAF prévu d'un bail pour un mois (dernière valeur en vigueur)."""
+    return f"""COALESCE((SELECT cp.montant FROM caf_previsions cp
+                 WHERE cp.bail_id={alias_bail}.id AND cp.mois_effet <= {parametre_mois}
+                 ORDER BY cp.mois_effet DESC LIMIT 1), 0)"""
+
+
 def initialise_database() -> None:
     """Crée les tables au premier démarrage, sans écraser les données."""
     statements = [
@@ -278,6 +304,16 @@ def initialise_database() -> None:
             total_credits DECIMAL(12,2) NOT NULL DEFAULT 0, colonnes TEXT,
             cree_le TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+        """CREATE TABLE IF NOT EXISTS caf_previsions (
+            id INT AUTO_INCREMENT PRIMARY KEY, bail_id INT NOT NULL,
+            mois_effet DATE NOT NULL, montant DECIMAL(10,2) NOT NULL, notes VARCHAR(255) NULL,
+            cree_le TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE KEY uq_caf_prevision (bail_id, mois_effet),
+            CONSTRAINT fk_caf_prevision_bail FOREIGN KEY (bail_id) REFERENCES baux(id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+        """CREATE TABLE IF NOT EXISTS migrations_appliquees (
+            nom VARCHAR(100) PRIMARY KEY, appliquee_le TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
         """CREATE TABLE IF NOT EXISTS diagnostics_logement (
             id INT AUTO_INCREMENT PRIMARY KEY, bien_id INT NOT NULL,
             type_diagnostic VARCHAR(50) NOT NULL, nom_fichier VARCHAR(255) NOT NULL,
@@ -291,6 +327,7 @@ def initialise_database() -> None:
         _migrer_noms_anglophones(conn)
         for statement in statements:
             conn.execute(text(statement))
+        _migrer_caf_vers_previsions(conn)
         conn.execute(text("""INSERT IGNORE INTO indices_irl (zone_irl,annee,trimestre,valeur,date_publication,source) VALUES
             ('Métropole',2024,1,143.46,'2024-04-12','INSEE'), ('Métropole',2024,2,145.17,'2024-07-12','INSEE'),
             ('Métropole',2024,3,144.51,'2024-10-15','INSEE'), ('Métropole',2024,4,144.64,'2025-01-15','INSEE'),
@@ -325,8 +362,8 @@ def transaction_deja_importee(identifiant: str) -> bool:
     return bool(scalar(
         """SELECT COUNT(*) FROM paiements
            WHERE identifiant_transaction=:identifiant
-              OR identifiant_transaction LIKE CONCAT(:identifiant, '-caf-%')""",
-        {"identifiant": identifiant},
+              OR LEFT(identifiant_transaction, CHAR_LENGTH(:prefixe))=:prefixe""",
+        {"identifiant": identifiant, "prefixe": f"{identifiant}-caf-"},
     ))
 
 
@@ -413,7 +450,11 @@ def leases_for_month(month: date) -> pd.DataFrame:
         """SELECT l.id, l.locataire_id, l.loyer_mensuel AS monthly_rent, l.charges_mensuelles AS monthly_charges,
                   l.jour_paiement AS payment_day, l.date_debut AS start_date, l.date_fin AS end_date,
                   p.nom AS property_name, p.type_bien AS property_type, p.adresse AS address,
-                  t.prenom AS first_name, t.nom AS last_name, t.montant_caf_mensuel AS caf_monthly_amount, t.email, t.telephone AS phone,
+                  t.prenom AS first_name, t.nom AS last_name, t.email, t.telephone AS phone,
+                  """ + _sql_caf_prevue("l", ":month") + """ AS caf_planned,
+                  COALESCE((SELECT SUM(pa.montant) FROM paiements pa
+                    WHERE pa.bail_id = l.id AND pa.mois_concerne = :month
+                      AND pa.origine_paiement = 'CAF'), 0) AS caf_paid,
                   COALESCE((SELECT SUM(e.montant) FROM echeances_locatives e
                     WHERE e.bail_id = l.id AND e.mois_concerne = :month
                       AND e.type_echeance = 'Loyer'), 0) AS due_amount,
@@ -428,19 +469,26 @@ def leases_for_month(month: date) -> pd.DataFrame:
 
 
 def allocations_caf_mensuelles(month: date) -> pd.DataFrame:
-    """Retourne la ventilation CAF réellement créditée pour un mois donné."""
+    """Retourne, pour chaque bail couvrant le mois, la CAF prévue et la CAF créditée.
+
+    ``caf_bank`` regroupe les écritures issues d'un relevé bancaire, ``caf_other``
+    les saisies manuelles et ajustements ; ``caf_paid`` est leur total.
+    """
     return query(
-        """SELECT l.id AS bail_id, p.nom AS property_name, t.prenom AS first_name, t.nom AS last_name,
-                  COALESCE(t.montant_caf_mensuel, 0) AS caf_planned,
+        """SELECT l.id AS bail_id, l.actif AS active, p.nom AS property_name, t.prenom AS first_name, t.nom AS last_name,
+                  """ + _sql_caf_prevue("l", ":month") + """ AS caf_planned,
                   COALESCE((SELECT SUM(pa.montant) FROM paiements pa
-                            WHERE pa.bail_id=l.id AND pa.origine_paiement='CAF'
-                              AND pa.mois_concerne=:month), 0) AS caf_paid
+                            WHERE pa.bail_id=l.id AND pa.origine_paiement='CAF' AND pa.mois_concerne=:month
+                              AND pa.identifiant_transaction IS NOT NULL), 0) AS caf_bank,
+                  COALESCE((SELECT SUM(pa.montant) FROM paiements pa
+                            WHERE pa.bail_id=l.id AND pa.origine_paiement='CAF' AND pa.mois_concerne=:month
+                              AND pa.identifiant_transaction IS NULL), 0) AS caf_other
            FROM baux l JOIN biens p ON p.id=l.bien_id JOIN locataires t ON t.id=l.locataire_id
            WHERE l.date_debut <= LAST_DAY(:month)
              AND (l.date_fin IS NULL OR l.date_fin >= :month)
            ORDER BY p.nom, t.nom""",
         {"month": first_day(month)},
-    )
+    ).assign(caf_paid=lambda data: data["caf_bank"].astype(float) + data["caf_other"].astype(float))
 
 
 def montant_caf_bancaire(mois: date) -> float:
@@ -454,14 +502,17 @@ def montant_caf_bancaire(mois: date) -> float:
     return float(value or 0)
 
 
-def ajuster_allocations_caf(mois: date, allocations: dict[int, float], date_paiement: date) -> tuple[int, int]:
+def ajuster_allocations_caf(mois: date, allocations: dict[int, float], date_paiement: date,
+                            mettre_a_jour_previsions: bool = False) -> tuple[int, int]:
     """Ajuste la CAF créditée, bail par bail, sans écraser les rapprochements bancaires.
 
     Chaque modification ajoute uniquement l'écart nécessaire par rapport au
-    total déjà enregistré pour le mois. L'historique bancaire reste donc lisible
-    et les ajustements successifs sont traçables dans le compte locatif. La CAF
-    prévue sur la fiche du locataire est également synchronisée avec le montant
-    ventilé lorsqu'il évolue.
+    total déjà enregistré pour le mois : l'historique bancaire reste lisible
+    et les ajustements successifs sont traçables dans le compte locatif.
+
+    Les montants prévus ne sont modifiés que sur demande explicite, et alors
+    à partir du mois ajusté seulement : les mois antérieurs gardent leur
+    prévision d'origine.
     """
     mois = first_day(mois)
     changes, planned_updates = 0, 0
@@ -481,16 +532,91 @@ def ajuster_allocations_caf(mois: date, allocations: dict[int, float], date_paie
                     "month": mois, "reference": f"Ajustement CAF — {mois.strftime('%m/%Y')}"})
                 changes += 1
 
-            tenant = conn.execute(text(
-                """SELECT t.id, COALESCE(t.montant_caf_mensuel, 0) AS caf_planned
-                   FROM baux b JOIN locataires t ON t.id=b.locataire_id WHERE b.id=:bail_id"""
-            ), {"bail_id": int(bail_id)}).mappings().first()
-            if tenant and abs(target - float(tenant["caf_planned"] or 0)) >= 0.005:
-                conn.execute(text("UPDATE locataires SET montant_caf_mensuel=:amount WHERE id=:tenant_id"), {
-                    "amount": target, "tenant_id": tenant["id"],
-                })
-                planned_updates += 1
+            if mettre_a_jour_previsions:
+                planned = conn.execute(text(
+                    "SELECT " + _sql_caf_prevue("b", ":month") + " FROM baux b WHERE b.id=:bail_id"
+                ), {"bail_id": int(bail_id), "month": mois}).scalar()
+                if abs(target - float(planned or 0)) >= 0.005:
+                    conn.execute(text(
+                        """INSERT INTO caf_previsions (bail_id, mois_effet, montant, notes)
+                           VALUES (:bail_id, :month, :amount, :notes)
+                           ON DUPLICATE KEY UPDATE montant=VALUES(montant), notes=VALUES(notes)"""
+                    ), {"bail_id": int(bail_id), "month": mois, "amount": target,
+                        "notes": f"Mis à jour depuis la ventilation de {mois.strftime('%m/%Y')}"})
+                    planned_updates += 1
     return changes, planned_updates
+
+
+def previsions_caf(bail_id: int | None = None) -> pd.DataFrame:
+    """Historique des montants CAF prévus (tous les baux ou un seul)."""
+    where = "WHERE cp.bail_id=:bail_id" if bail_id is not None else ""
+    return query(
+        f"""SELECT cp.id, cp.bail_id, cp.mois_effet, cp.montant, cp.notes
+            FROM caf_previsions cp {where}
+            ORDER BY cp.bail_id, cp.mois_effet DESC""",
+        {"bail_id": bail_id} if bail_id is not None else {},
+    )
+
+
+def enregistrer_prevision_caf(bail_id: int, mois_effet: date, montant: float, notes: str = "") -> None:
+    """Enregistre le montant CAF prévu à partir d'un mois (remplace une valeur du même mois)."""
+    execute(
+        """INSERT INTO caf_previsions (bail_id, mois_effet, montant, notes)
+           VALUES (:bail_id, :mois_effet, :montant, :notes)
+           ON DUPLICATE KEY UPDATE montant=VALUES(montant), notes=VALUES(notes)""",
+        {"bail_id": int(bail_id), "mois_effet": first_day(mois_effet), "montant": round(float(montant), 2),
+         "notes": notes or None},
+    )
+
+
+def supprimer_prevision_caf(prevision_id: int) -> None:
+    execute("DELETE FROM caf_previsions WHERE id=:id", {"id": int(prevision_id)})
+
+
+def baux_caf() -> pd.DataFrame:
+    """Baux concernés par la CAF : ceux ayant une prévision ou un versement CAF."""
+    return query(
+        """SELECT l.id, l.actif AS active, l.date_debut AS start_date, l.date_fin AS end_date,
+                  CONCAT(p.nom, ' — ', t.prenom, ' ', t.nom) AS label
+           FROM baux l JOIN biens p ON p.id=l.bien_id JOIN locataires t ON t.id=l.locataire_id
+           WHERE EXISTS (SELECT 1 FROM caf_previsions cp WHERE cp.bail_id=l.id)
+              OR EXISTS (SELECT 1 FROM paiements pa WHERE pa.bail_id=l.id AND pa.origine_paiement='CAF')
+           ORDER BY l.actif DESC, p.nom, t.nom"""
+    )
+
+
+def versements_caf_annee(annee: int) -> pd.DataFrame:
+    """CAF créditée par bail et par mois couvert pour une année."""
+    return query(
+        """SELECT bail_id, mois_concerne AS mois, SUM(montant) AS montant
+           FROM paiements
+           WHERE origine_paiement='CAF' AND mois_concerne BETWEEN :debut AND :fin
+           GROUP BY bail_id, mois_concerne""",
+        {"debut": date(annee, 1, 1), "fin": date(annee, 12, 1)},
+    )
+
+
+def enregistrer_reglements(reglements: list[dict]) -> int:
+    """Enregistre des règlements importés en une seule transaction.
+
+    Chaque élément contient bail_id, date_paiement, montant, origine,
+    reference, identifiant_transaction et mois_concerne. Une opération déjà
+    présente (même identifiant) est ignorée : un import interrompu ne laisse
+    jamais une répartition CAF à moitié enregistrée.
+    """
+    ajoutes = 0
+    with get_engine().begin() as conn:
+        for reglement in reglements:
+            existe = conn.execute(text("SELECT COUNT(*) FROM paiements WHERE identifiant_transaction=:id"),
+                                  {"id": reglement["identifiant_transaction"]}).scalar()
+            if existe:
+                continue
+            conn.execute(text(
+                """INSERT INTO paiements (bail_id,date_paiement,montant,origine_paiement,reference,identifiant_transaction,mois_concerne)
+                   VALUES (:bail_id,:date_paiement,:montant,:origine,:reference,:identifiant_transaction,:mois_concerne)"""
+            ), reglement)
+            ajoutes += 1
+    return ajoutes
 
 
 def comptes_locatifs(locataire_id: int | None = None) -> pd.DataFrame:
@@ -552,10 +678,12 @@ def active_leases() -> pd.DataFrame:
                   p.surface, p.nombre_pieces AS rooms, p.identifiant_fiscal, p.type_habitat,
                   p.regime_juridique, p.periode_construction, p.parties_annexes, p.equipements, p.chauffage,
                   p.eau_chaude, p.acces_communication, p.destination_locative, p.depenses_energie_min, p.depenses_energie_max, p.annee_reference_energie,
-                  t.prenom AS first_name, t.nom AS last_name, t.montant_caf_mensuel AS caf_monthly_amount, t.email, t.telephone AS phone,
+                  t.prenom AS first_name, t.nom AS last_name, t.email, t.telephone AS phone,
+                  """ + _sql_caf_prevue("l", ":month") + """ AS caf_monthly_amount,
                   (l.loyer_mensuel + l.charges_mensuelles) AS due_amount
            FROM baux l JOIN biens p ON p.id=l.bien_id JOIN locataires t ON t.id=l.locataire_id
-           WHERE l.actif=TRUE ORDER BY p.nom, t.nom"""
+           WHERE l.actif=TRUE ORDER BY p.nom, t.nom""",
+        {"month": first_day(date.today())},
     )
 
 

@@ -91,6 +91,19 @@ La pile crée un dump MariaDB compressé au démarrage puis toutes les 24 h dans
 - `APP_DEBUG` reste désactivé par défaut : ne le passez à `true` que temporairement pendant un diagnostic local.
 - Avant chaque publication : `git status --ignored` et vérifiez qu'aucun fichier personnel, `.env`, export ou sauvegarde n'est listé comme fichier à ajouter.
 
+### Gestion de la CAF
+
+L'aide au logement versée au bailleur (tiers payant) se gère **par bail**, avec un historique :
+
+- **Montants prévus** (page CAF) : chaque montant s'applique à partir de son mois d'effet, jusqu'au montant suivant. Saisissez 0 € pour une fin de droits. Le montant initial peut être saisi à la création du bail.
+- **Mois couvert** : la CAF d'un mois est versée début du mois suivant. À l'import d'un relevé, un virement CAF est donc affecté par défaut au mois précédent.
+- **Virement groupé** : il est réparti selon les montants prévus du mois couvert (répartition exacte si le total correspond, sinon au prorata avec un avertissement).
+- **Ventilation du mois** : contrôle et correction bail par bail ; les écritures bancaires sont conservées et seule la différence est ajoutée. Les montants prévus ne changent que si vous le demandez, et uniquement à partir du mois corrigé.
+- **Suivi annuel** : CAF versée par mois, avec en rouge les mois échus où elle est inférieure au prévu ; export CSV.
+- Le tableau de bord distingue « CAF en attente » (part du locataire réglée, aide pas encore reçue) et les quittances indiquent la part CAF et la part du locataire.
+
+Au premier démarrage de cette version, les montants CAF des fiches locataires sont repris une fois dans l'historique de chaque bail, à partir de son mois de début. L'ancienne colonne est conservée en base mais n'est plus utilisée.
+
 ### Mise à jour et vérifications
 
 ```bash
@@ -156,6 +169,10 @@ docker compose up -d --build
 ```
 
 Use `DB_HOST=host.docker.internal` for MariaDB running on the Docker host, or the remote database DNS name/IP otherwise. Grant access only to the required host or Docker subnet. `DATA_DIR=./data` persists documents, bank statements, and database backups; choose a protected writable absolute host path if you move it. Dockge can deploy the same `compose.yaml` from this folder. Set a long, unique `APP_SESSION_SECRET`; the optional “Remember me” session lasts 30 days and uses an `HttpOnly` signed cookie. Set `APP_COOKIE_SECURE=true` when serving the app over HTTPS.
+
+### CAF (housing benefit) handling
+
+Housing benefit paid directly to the landlord is tracked **per lease** with an effective-month history (CAF page → *Montants prévus*). Benefit for a month is paid early the following month, so bank imports assign CAF transfers to the previous month by default. Grouped transfers are split using the planned amounts of the covered month. The *Suivi annuel* tab flags months where less than planned was received. On first start, existing per-tenant amounts are copied once into each lease's history.
 
 ### Security, backup, and updates
 

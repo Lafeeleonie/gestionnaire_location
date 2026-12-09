@@ -5,6 +5,8 @@ import unicodedata
 
 import pandas as pd
 
+from metier.caf import est_libelle_caf
+
 FILTRES_RAPPROCHEMENT_AUTOMATIQUES = (
     "ech pret", "echeance pret", "frais", "abonnement", "optimex", "engie",
     "arrete de compte", "assurance", "assurances",
@@ -63,37 +65,31 @@ def lire_operations_positives(raw: pd.DataFrame, date_col: str, description_col:
 
 
 def proposition_bail(operation: pd.Series, baux: pd.DataFrame) -> int:
-    """Retourne l'identifiant du bail le plus probable, ou 0 en l'absence d'indice."""
+    """Retourne l'identifiant du bail le plus probable, ou 0 en l'absence d'indice.
+
+    Pour un locataire bénéficiaire de la CAF, le virement attendu est sa part
+    personnelle (loyer et charges moins la CAF prévue) : les deux montants
+    sont donc reconnus.
+    """
     reference = normalise(operation.reference)
+    montant = float(operation.amount)
     scores: list[tuple[int, int]] = []
     for _, bail in baux.iterrows():
         nom_present = normalise(bail.last_name) in reference
-        montant_identique = abs(float(bail.due_amount) - float(operation.amount)) < 0.02
+        attendu = float(bail.due_amount)
+        caf = bail.get("caf_monthly_amount", 0)
+        caf = 0.0 if caf is None or pd.isna(caf) else float(caf)
+        montants_possibles = [attendu] + ([attendu - caf] if caf > 0 else [])
+        montant_identique = any(abs(valeur - montant) < 0.02 for valeur in montants_possibles)
         scores.append((int(nom_present) * 10 + int(montant_identique), int(bail.id)))
+    if not scores:
+        return 0
     score, bail_id = max(scores)
     return bail_id if score else 0
 
 
 def est_virement_caf(operation: pd.Series) -> bool:
-    return "caf" in normalise(operation.reference)
-
-
-def repartition_caf_collective(operation: pd.Series, baux: pd.DataFrame) -> list[tuple[int, float]]:
-    """Répartit un virement CAF global au prorata des aides mensuelles déclarées."""
-    if not est_virement_caf(operation):
-        return []
-    eligibles = [(int(row["id"]), float(row.get("caf_monthly_amount", 0) or 0)) for _, row in baux.iterrows()
-                 if not pd.isna(row.get("caf_monthly_amount", 0)) and float(row.get("caf_monthly_amount", 0) or 0) > 0]
-    total = sum(amount for _, amount in eligibles)
-    if not total:
-        return []
-    facteur = float(operation.amount) / total
-    repartition = [(bail_id, round(amount * facteur, 2)) for bail_id, amount in eligibles]
-    ecart = round(float(operation.amount) - sum(amount for _, amount in repartition), 2)
-    if ecart:
-        bail_id, amount = repartition[-1]
-        repartition[-1] = (bail_id, round(amount + ecart, 2))
-    return repartition
+    return est_libelle_caf(operation.reference)
 
 
 def identifiant_transaction(operation: pd.Series) -> str:
