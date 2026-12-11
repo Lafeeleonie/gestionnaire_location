@@ -98,7 +98,8 @@ L'aide au logement versée au bailleur (tiers payant) se gère **par bail**, ave
 - **Montants prévus** (page CAF) : chaque montant s'applique à partir de son mois d'effet, jusqu'au montant suivant. Saisissez 0 € pour une fin de droits. Le montant initial peut être saisi à la création du bail.
 - **Mois couvert** : la CAF d'un mois est versée début du mois suivant. À l'import d'un relevé, un virement CAF est donc affecté par défaut au mois précédent.
 - **Virement groupé** : il est réparti selon les montants prévus du mois couvert (répartition exacte si le total correspond, sinon au prorata avec un avertissement).
-- **Ventilation du mois** : contrôle et correction bail par bail ; les écritures bancaires sont conservées et seule la différence est ajoutée. Les montants prévus ne changent que si vous le demandez, et uniquement à partir du mois corrigé.
+- **Ventilation du mois** : contrôle et correction bail par bail. Corriger la répartition d'un virement groupé modifie directement ses parts (chaque virement garde son montant bancaire exact) : une seule écriture par locataire et par virement. Un « Ajustement CAF » n'est créé que pour un écart réel avec la banque, au plus un par bail et par mois. Les montants prévus ne changent que si vous le demandez, et uniquement à partir du mois corrigé.
+- **Fin de bail** : si la CAF ne verse pas le mois de départ, laissez décochée la case correspondante : la CAF prévue passe à 0 € dès ce mois.
 - **Suivi annuel** : CAF versée par mois, avec en rouge les mois échus où elle est inférieure au prévu ; export CSV.
 - Le tableau de bord distingue « CAF en attente » (part du locataire réglée, aide pas encore reçue) et les quittances indiquent la part CAF et la part du locataire.
 

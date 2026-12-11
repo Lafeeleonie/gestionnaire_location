@@ -94,6 +94,57 @@ def repartition_caf_collective(montant: float, previsions: pd.DataFrame) -> tupl
     return repartition, False
 
 
+def reventiler_virements(restant: dict[int, float], virements: list[tuple[str, float]],
+                         priorite: list[int] | None = None) -> tuple[dict[str, dict[int, float]], dict[int, float]]:
+    """Répartit à nouveau des virements CAF groupés selon les montants voulus par bail.
+
+    ``restant`` : CAF que les virements doivent porter pour chaque bail (≥ 0) ;
+    ``virements`` : (clé, montant) des virements groupés du mois ;
+    ``priorite`` : baux qui portent en premier un éventuel écart avec la banque
+    (en pratique ceux que l'utilisateur vient de modifier).
+
+    Chaque virement garde son montant exact (la trace bancaire reste juste).
+    Si le total voulu égale le total des virements, chaque bail reçoit
+    exactement son montant. Sinon, l'écart est porté par le moins de baux
+    possible (dans l'ordre de ``priorite``) et retourné comme ajustement.
+    """
+    total_voulu = round(sum(restant.values()), 2)
+    total_vire = round(sum(montant for _, montant in virements), 2)
+    if total_voulu <= 0 or not virements:
+        return {}, {bail: valeur for bail, valeur in restant.items() if abs(valeur) >= 0.005}
+
+    cibles = dict(restant)
+    ecart = round(total_vire - total_voulu, 2)
+    if abs(ecart) >= 0.005:
+        ordre = [bail for bail in (priorite or []) if bail in cibles]
+        ordre += sorted((bail for bail in cibles if bail not in ordre), key=lambda bail: -cibles[bail])
+        for bail in ordre:
+            nouvelle = max(round(cibles[bail] + ecart, 2), 0.0)
+            ecart = round(ecart - (nouvelle - cibles[bail]), 2)
+            cibles[bail] = nouvelle
+            if abs(ecart) < 0.005:
+                break
+
+    attribue = {bail: 0.0 for bail in cibles}
+    parts: dict[str, dict[int, float]] = {}
+    total_cible = round(sum(cibles.values()), 2)
+    for index, (cle, montant) in enumerate(virements):
+        if index == len(virements) - 1:
+            repartition = {bail: round(cibles[bail] - attribue[bail], 2) for bail in cibles}
+        else:
+            repartition = {bail: round(montant * cibles[bail] / total_cible, 2) for bail in cibles}
+            reste = round(montant - sum(repartition.values()), 2)
+            if reste:
+                plus_grand = max(repartition, key=repartition.get)
+                repartition[plus_grand] = round(repartition[plus_grand] + reste, 2)
+        for bail, valeur in repartition.items():
+            attribue[bail] = round(attribue[bail] + valeur, 2)
+        parts[cle] = repartition
+    ajustements = {bail: round(restant[bail] - attribue[bail], 2) for bail in restant
+                   if abs(restant[bail] - attribue[bail]) >= 0.005}
+    return parts, ajustements
+
+
 def bail_caf_individuel(montant: float, previsions: pd.DataFrame) -> int:
     """Identifiant du seul bail dont la CAF prévue égale le virement, sinon 0."""
     if previsions.empty:

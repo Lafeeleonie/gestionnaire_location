@@ -812,7 +812,7 @@ def leases() -> None:
         else:
             display = all_leases.assign(
                 Locataire=(all_leases.first_name.fillna("") + " " + all_leases.last_name.fillna("")).str.strip(),
-                Statut=all_leases.active.map({True: "Actif", False: "Terminé"}),
+                Statut=all_leases.active.fillna(0).astype(bool).map({True: "Actif", False: "Terminé"}),
             ).rename(columns={
                 "property_name": "Bien", "start_date": "Début", "end_date": "Fin",
                 "monthly_rent": "Loyer", "monthly_charges": "Charges", "notice_received_date": "Préavis reçu",
@@ -1026,6 +1026,10 @@ def leases() -> None:
                 end_reason = st.selectbox("Motif de fin", ["Congé du locataire", "Congé du bailleur", "Accord amiable", "Fin de bail", "Autre"])
                 end_notes = st.text_area("Observations de fin de bail", placeholder="Ex. état des lieux de sortie et remise des clés à prévoir.")
                 notice_file = st.file_uploader("Lettre de préavis", type=["pdf", "png", "jpg", "jpeg"], key=f"notice_file_{target}")
+                caf_departure = st.checkbox(
+                    "La CAF du mois de départ est encore versée au bailleur", value=False,
+                    help="Décochée : la CAF prévue passe à 0 € à partir du mois de départ, pour ne pas attendre un versement qui ne viendra pas.",
+                ) if float(selected_lease.caf_monthly_amount or 0) > 0 else True
                 confirmation = st.checkbox("Je confirme la clôture du bail à cette date.")
                 if st.form_submit_button("Terminer le bail", type="primary"):
                     if end_date < selected_lease.start_date:
@@ -1034,6 +1038,8 @@ def leases() -> None:
                         st.warning("Cochez la confirmation avant de terminer le bail.")
                     else:
                         removed = terminer_bail(int(target), end_date, notice_received, notice_method, notice_author, notice_end, end_reason, end_notes)
+                        if not caf_departure:
+                            enregistrer_prevision_caf(int(target), end_date, 0, f"Fin de bail le {end_date.strftime('%d/%m/%Y')} : plus de CAF à partir de ce mois")
                         if notice_file is not None:
                             extension = Path(notice_file.name).suffix.lower()
                             document_filename = f"preavis_{notice_received.strftime('%Y-%m-%d')}_{Path(notice_file.name).stem}{extension}"
@@ -1095,7 +1101,7 @@ def leases() -> None:
                 filtered = filtered[(filtered.first_name.fillna("") + " " + filtered.last_name.fillna("")).str.strip() == tenant_filter]
             display = filtered.assign(
                 Locataire=(filtered.first_name.fillna("") + " " + filtered.last_name.fillna("")).str.strip(),
-                Statut=filtered.active.map({True: "Actif", False: "Terminé"}),
+                Statut=filtered.active.fillna(0).astype(bool).map({True: "Actif", False: "Terminé"}),
             ).rename(columns={
                 "property_name": "Logement", "address": "Adresse", "start_date": "Début", "end_date": "Fin effective",
                 "monthly_rent": "Loyer", "monthly_charges": "Charges", "notice_received_date": "Préavis reçu",
@@ -1259,7 +1265,7 @@ def caf_management() -> None:
 
 
 def caf_ventilation() -> None:
-    st.write("Contrôlez, bail par bail, la CAF reçue pour le mois couvert et corrigez-la si besoin. Les écritures bancaires sont conservées : seule la différence est ajoutée au compte.")
+    st.write("Contrôlez, bail par bail, la CAF reçue pour le mois couvert et corrigez-la si besoin. Corriger la répartition d'un virement groupé modifie directement ses parts (une seule écriture par locataire) ; un « Ajustement CAF » n'est créé que pour un écart avec le montant reçu en banque.")
     month = selecteur_mois("Mois couvert par la CAF", "caf", mois_precedent(first_day(date.today())))
     allocations = allocations_caf_mensuelles(month)
     if allocations.empty:
@@ -1325,7 +1331,7 @@ def caf_ventilation() -> None:
         changes, planned_updates = ajuster_allocations_caf(month, amounts, payment_date, update_planned)
         st.session_state["caf_editor_revision"] = revision + 1
         if changes or planned_updates:
-            st.session_state["caf_confirmation"] = f"Ventilation CAF enregistrée : {changes} ajustement(s), {planned_updates} montant(s) prévu(s) mis à jour."
+            st.session_state["caf_confirmation"] = f"Ventilation CAF enregistrée : {changes} locataire(s) modifié(s), {planned_updates} montant(s) prévu(s) mis à jour."
         else:
             st.session_state["caf_confirmation"] = "Aucun ajustement n'était nécessaire."
         st.rerun()

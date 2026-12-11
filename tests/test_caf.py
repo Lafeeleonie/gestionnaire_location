@@ -6,7 +6,7 @@ import pandas as pd
 
 from metier.caf import (
     bail_caf_individuel, est_libelle_caf, mois_concerne_par_defaut, mois_proposables,
-    montant_prevu, repartition_caf_collective, suivi_caf_annuel,
+    montant_prevu, repartition_caf_collective, reventiler_virements, suivi_caf_annuel,
 )
 from metier.quittances import make_receipt
 from metier.rapprochement import proposition_bail
@@ -74,6 +74,34 @@ class RepartitionCafTests(unittest.TestCase):
         ])
         operation = pd.Series({"reference": "VIR M OU MME X", "amount": 350.0})
         self.assertEqual(proposition_bail(operation, baux), 1)
+
+
+class ReventilationTests(unittest.TestCase):
+    def test_correction_de_repartition_sans_ajustement(self):
+        parts, ajustements = reventiler_virements({1: 201.58, 2: 300.0, 3: 294.42}, [("vir", 796.0)])
+        self.assertEqual(parts, {"vir": {1: 201.58, 2: 300.0, 3: 294.42}})
+        self.assertEqual(ajustements, {})
+
+    def test_deux_virements_gardent_leur_montant_bancaire(self):
+        parts, ajustements = reventiler_virements({1: 500.0, 2: 528.42}, [("a", 820.0), ("b", 208.42)])
+        self.assertAlmostEqual(sum(parts["a"].values()), 820.0, places=2)
+        self.assertAlmostEqual(sum(parts["b"].values()), 208.42, places=2)
+        self.assertAlmostEqual(parts["a"][1] + parts["b"][1], 500.0, places=2)
+        self.assertEqual(ajustements, {})
+
+    def test_ecart_avec_la_banque_porte_par_le_bail_modifie(self):
+        parts, ajustements = reventiler_virements({1: 250.0, 2: 300.0, 3: 262.0}, [("vir", 806.0)], priorite=[3])
+        self.assertEqual(parts["vir"], {1: 250.0, 2: 300.0, 3: 256.0})
+        self.assertEqual(ajustements, {3: 6.0})
+
+    def test_ecart_reparti_sans_part_negative(self):
+        parts, ajustements = reventiler_virements({1: 5.0, 2: 300.0}, [("vir", 290.0)], priorite=[1])
+        self.assertTrue(all(valeur >= 0 for valeur in parts["vir"].values()))
+        self.assertAlmostEqual(sum(parts["vir"].values()), 290.0, places=2)
+        self.assertAlmostEqual(sum(ajustements.values()), 15.0, places=2)
+
+    def test_sans_virement_tout_est_ajustement(self):
+        self.assertEqual(reventiler_virements({1: 50.0, 2: 0.0}, []), ({}, {1: 50.0}))
 
 
 class SuiviCafTests(unittest.TestCase):

@@ -13,6 +13,8 @@ from dotenv import load_dotenv
 from sqlalchemy import URL, create_engine, text
 from sqlalchemy.engine import Engine
 
+from metier.caf import reventiler_virements
+
 load_dotenv()
 
 
@@ -561,49 +563,127 @@ def montant_caf_bancaire(mois: date) -> float:
     return float(value or 0)
 
 
+def _est_part_de_virement(row) -> bool:
+    return "-caf-" in str(row["identifiant_transaction"] or "")
+
+
+def _est_ajustement_caf(row) -> bool:
+    return row["identifiant_transaction"] is None and str(row["reference"] or "").startswith("Ajustement CAF")
+
+
 def ajuster_allocations_caf(mois: date, allocations: dict[int, float], date_paiement: date,
                             mettre_a_jour_previsions: bool = False) -> tuple[int, int]:
-    """Ajuste la CAF créditée, bail par bail, sans écraser les rapprochements bancaires.
+    """Fixe la CAF retenue pour chaque bail d'un mois, sans multiplier les écritures.
 
-    Chaque modification ajoute uniquement l'écart nécessaire par rapport au
-    total déjà enregistré pour le mois : l'historique bancaire reste lisible
-    et les ajustements successifs sont traçables dans le compte locatif.
+    Les virements CAF groupés du mois sont répartis à nouveau entre les baux
+    (chaque virement garde son montant bancaire exact) : une seule écriture par
+    locataire et par virement. Une écriture « Ajustement CAF » n'est créée que
+    pour un écart réel avec la banque, au plus une par bail et par mois ; les
+    anciens ajustements du mois sont remplacés.
 
-    Les montants prévus ne sont modifiés que sur demande explicite, et alors
-    à partir du mois ajusté seulement : les mois antérieurs gardent leur
-    prévision d'origine.
+    Les montants prévus ne sont modifiés que sur demande explicite, et alors à
+    partir du mois ajusté seulement. Retourne (baux modifiés, prévisions mises à jour).
     """
     mois = first_day(mois)
-    changes, planned_updates = 0, 0
     with get_engine().begin() as conn:
-        for bail_id, target in allocations.items():
-            target = round(float(target), 2)
-            current = conn.execute(text(
-                """SELECT COALESCE(SUM(montant), 0) FROM paiements
-                   WHERE bail_id=:bail_id AND origine_paiement='CAF' AND mois_concerne=:month"""
-            ), {"bail_id": int(bail_id), "month": mois}).scalar()
-            delta = round(target - float(current or 0), 2)
-            if abs(delta) >= 0.005:
+        rows = conn.execute(text(
+            """SELECT id, bail_id, montant, identifiant_transaction, reference, date_paiement
+               FROM paiements WHERE origine_paiement='CAF' AND mois_concerne=:month ORDER BY id"""
+        ), {"month": mois}).mappings().all()
+        current: dict[int, float] = {}
+        others: dict[int, float] = {}
+        transfers: dict[str, dict] = {}
+        for row in rows:
+            bail_id, amount = int(row["bail_id"]), float(row["montant"])
+            current[bail_id] = round(current.get(bail_id, 0.0) + amount, 2)
+            if _est_part_de_virement(row):
+                prefix = str(row["identifiant_transaction"]).rsplit("-caf-", 1)[0]
+                transfer = transfers.setdefault(prefix, {"amount": 0.0, "rows": {}, "date": row["date_paiement"], "reference": row["reference"]})
+                transfer["amount"] = round(transfer["amount"] + amount, 2)
+                transfer["rows"][bail_id] = row
+            elif not _est_ajustement_caf(row):
+                others[bail_id] = round(others.get(bail_id, 0.0) + amount, 2)
+
+        targets = {int(bail_id): round(float(value), 2) for bail_id, value in allocations.items()}
+        for transfer in transfers.values():
+            for bail_id in transfer["rows"]:
+                targets.setdefault(bail_id, current.get(bail_id, 0.0))
+
+        wanted = {bail_id: max(round(target - others.get(bail_id, 0.0), 2), 0.0) for bail_id, target in targets.items()}
+        edited = sorted((bail_id for bail_id in targets if abs(targets[bail_id] - current.get(bail_id, 0.0)) >= 0.005),
+                        key=lambda bail_id: -abs(targets[bail_id] - current.get(bail_id, 0.0)))
+        parts, _ = reventiler_virements(wanted, [(prefix, transfer["amount"]) for prefix, transfer in transfers.items()], edited)
+        transfer_totals: dict[int, float] = {bail_id: 0.0 for bail_id in targets}
+        if parts:
+            for prefix, split in parts.items():
+                transfer = transfers[prefix]
+                for bail_id, amount in split.items():
+                    transfer_totals[bail_id] = round(transfer_totals[bail_id] + amount, 2)
+                    existing = transfer["rows"].get(bail_id)
+                    if existing is not None and amount < 0.005:
+                        conn.execute(text("DELETE FROM paiements WHERE id=:id"), {"id": existing["id"]})
+                    elif existing is not None and abs(float(existing["montant"]) - amount) >= 0.005:
+                        conn.execute(text("UPDATE paiements SET montant=:amount WHERE id=:id"), {"amount": amount, "id": existing["id"]})
+                    elif existing is None and amount >= 0.005:
+                        conn.execute(text(
+                            """INSERT INTO paiements (bail_id,date_paiement,montant,origine_paiement,reference,identifiant_transaction,mois_concerne)
+                               VALUES (:bail_id,:payment_date,:amount,'CAF',:reference,:transaction_id,:month)"""
+                        ), {"bail_id": bail_id, "payment_date": transfer["date"], "amount": amount, "reference": transfer["reference"],
+                            "transaction_id": f"{prefix}-caf-{bail_id}", "month": mois})
+        else:
+            for transfer in transfers.values():
+                for bail_id, row in transfer["rows"].items():
+                    transfer_totals[bail_id] = round(transfer_totals.get(bail_id, 0.0) + float(row["montant"]), 2)
+
+        adjustment_ids = [row["id"] for row in rows if _est_ajustement_caf(row) and int(row["bail_id"]) in targets]
+        for adjustment_id in adjustment_ids:
+            conn.execute(text("DELETE FROM paiements WHERE id=:id"), {"id": adjustment_id})
+        for bail_id, target in targets.items():
+            gap = round(target - others.get(bail_id, 0.0) - transfer_totals.get(bail_id, 0.0), 2)
+            if abs(gap) >= 0.005:
                 conn.execute(text(
                     """INSERT INTO paiements (bail_id,date_paiement,montant,origine_paiement,reference,mois_concerne)
                        VALUES (:bail_id,:payment_date,:amount,'CAF',:reference,:month)"""
-                ), {"bail_id": int(bail_id), "payment_date": date_paiement, "amount": delta,
+                ), {"bail_id": bail_id, "payment_date": date_paiement, "amount": gap,
                     "month": mois, "reference": f"Ajustement CAF — {mois.strftime('%m/%Y')}"})
-                changes += 1
+        changes = sum(1 for bail_id, target in targets.items() if abs(target - current.get(bail_id, 0.0)) >= 0.005)
 
-            if mettre_a_jour_previsions:
+        planned_updates = 0
+        if mettre_a_jour_previsions:
+            for bail_id, target in targets.items():
                 planned = conn.execute(text(
                     "SELECT " + _sql_caf_prevue("b", ":month") + " FROM baux b WHERE b.id=:bail_id"
-                ), {"bail_id": int(bail_id), "month": mois}).scalar()
+                ), {"bail_id": bail_id, "month": mois}).scalar()
                 if abs(target - float(planned or 0)) >= 0.005:
                     conn.execute(text(
                         """INSERT INTO caf_previsions (bail_id, mois_effet, montant, notes)
                            VALUES (:bail_id, :month, :amount, :notes)
                            ON DUPLICATE KEY UPDATE montant=VALUES(montant), notes=VALUES(notes)"""
-                    ), {"bail_id": int(bail_id), "month": mois, "amount": target,
+                    ), {"bail_id": bail_id, "month": mois, "amount": target,
                         "notes": f"Mis à jour depuis la ventilation de {mois.strftime('%m/%Y')}"})
                     planned_updates += 1
     return changes, planned_updates
+
+
+def regrouper_ajustements_caf() -> int:
+    """Intègre les anciens ajustements CAF aux virements répartis, mois par mois.
+
+    Le total CAF de chaque bail et de chaque mois reste identique ; les
+    ajustements devenus inutiles (simples corrections de répartition) sont
+    supprimés. Retourne le nombre d'écritures en moins.
+    """
+    before = int(scalar("SELECT COUNT(*) FROM paiements WHERE origine_paiement='CAF'") or 0)
+    months = query("""SELECT DISTINCT mois_concerne FROM paiements
+                      WHERE origine_paiement='CAF' AND identifiant_transaction IS NULL
+                        AND reference LIKE 'Ajustement CAF%' AND mois_concerne IS NOT NULL""").mois_concerne.tolist()
+    for month in months:
+        totals = query("""SELECT bail_id, SUM(montant) AS total FROM paiements
+                          WHERE origine_paiement='CAF' AND mois_concerne=:month GROUP BY bail_id""", {"month": month})
+        allocations = {int(row.bail_id): float(row.total) for _, row in totals.iterrows()}
+        last_adjustment = scalar("""SELECT MAX(date_paiement) FROM paiements WHERE origine_paiement='CAF' AND mois_concerne=:month
+                                    AND identifiant_transaction IS NULL AND reference LIKE 'Ajustement CAF%'""", {"month": month})
+        ajuster_allocations_caf(month, allocations, last_adjustment or month)
+    return before - int(scalar("SELECT COUNT(*) FROM paiements WHERE origine_paiement='CAF'") or 0)
 
 
 def previsions_caf(bail_id: int | None = None) -> pd.DataFrame:
