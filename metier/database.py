@@ -119,6 +119,8 @@ def _migrer_noms_anglophones(conn) -> None:
         ("baux", "notes_fin", "TEXT NULL AFTER motif_fin"),
         ("revisions_loyer", "periode_indice_ancien", "VARCHAR(20) NULL AFTER indice_ancien"),
         ("revisions_loyer", "periode_indice_nouveau", "VARCHAR(20) NULL AFTER indice_nouveau"),
+        ("echeances_locatives", "montant_loyer", "DECIMAL(10,2) NULL AFTER montant"),
+        ("echeances_locatives", "montant_charges", "DECIMAL(10,2) NULL AFTER montant_loyer"),
     ]
     for table, colonne, definition in ajouts:
         colonnes = set(conn.execute(text("SELECT column_name FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name=:table"), {"table": table}).scalars())
@@ -141,6 +143,31 @@ def _migrer_caf_vers_previsions(conn) -> None:
                   t.montant_caf_mensuel, 'Reprise du montant de la fiche locataire'
            FROM baux b JOIN locataires t ON t.id=b.locataire_id
            WHERE t.montant_caf_mensuel > 0"""
+    ))
+    conn.execute(text("INSERT INTO migrations_appliquees (nom) VALUES (:nom)"), {"nom": nom})
+
+
+def _migrer_ventilation_echeances(conn) -> None:
+    """Ventile une seule fois les anciennes échéances entre loyer et charges.
+
+    Le premier mois (souvent au prorata) est ventilé proportionnellement ; les
+    autres mois reprennent les charges du bail, le reste étant le loyer.
+    """
+    nom = "echeances_ventilation_loyer_charges"
+    if conn.execute(text("SELECT COUNT(*) FROM migrations_appliquees WHERE nom=:nom"), {"nom": nom}).scalar():
+        return
+    conn.execute(text(
+        """UPDATE echeances_locatives e JOIN baux b ON b.id=e.bail_id
+           SET e.montant_charges = CASE
+                 WHEN e.mois_concerne = DATE_SUB(b.date_debut, INTERVAL DAYOFMONTH(b.date_debut) - 1 DAY)
+                      AND (b.loyer_mensuel + b.charges_mensuelles) > 0
+                   THEN ROUND(e.montant * b.charges_mensuelles / (b.loyer_mensuel + b.charges_mensuelles), 2)
+                 ELSE LEAST(b.charges_mensuelles, e.montant) END
+           WHERE e.type_echeance='Loyer' AND e.montant_charges IS NULL"""
+    ))
+    conn.execute(text(
+        """UPDATE echeances_locatives SET montant_loyer = montant - montant_charges
+           WHERE type_echeance='Loyer' AND montant_loyer IS NULL AND montant_charges IS NOT NULL"""
     ))
     conn.execute(text("INSERT INTO migrations_appliquees (nom) VALUES (:nom)"), {"nom": nom})
 
@@ -225,6 +252,7 @@ def initialise_database() -> None:
             mois_concerne DATE NOT NULL,
             type_echeance VARCHAR(40) NOT NULL,
             montant DECIMAL(10,2) NOT NULL,
+            montant_loyer DECIMAL(10,2) NULL, montant_charges DECIMAL(10,2) NULL,
             libelle VARCHAR(255) NULL,
             cree_le TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             UNIQUE KEY uq_echeance_bail (bail_id, type_echeance, mois_concerne),
@@ -328,6 +356,7 @@ def initialise_database() -> None:
         for statement in statements:
             conn.execute(text(statement))
         _migrer_caf_vers_previsions(conn)
+        _migrer_ventilation_echeances(conn)
         conn.execute(text("""INSERT IGNORE INTO indices_irl (zone_irl,annee,trimestre,valeur,date_publication,source) VALUES
             ('Métropole',2024,1,143.46,'2024-04-12','INSEE'), ('Métropole',2024,2,145.17,'2024-07-12','INSEE'),
             ('Métropole',2024,3,144.51,'2024-10-15','INSEE'), ('Métropole',2024,4,144.64,'2025-01-15','INSEE'),
@@ -383,6 +412,30 @@ def _payment_due_date(month: date, start_date: date, payment_day: int) -> date:
     return max(due_date, start_date) if month == first_day(start_date) else due_date
 
 
+def calculer_echeance(month: date, start_date: date, end_date: date | None, rent: float,
+                      charges: float, first_amount: float | None = None) -> tuple[float, float, float]:
+    """Montant dû pour un mois (total, loyer, charges).
+
+    - premier mois : première échéance saisie au bail (prorata d'entrée) ;
+    - dernier mois : prorata des jours jusqu'à la date de fin du bail ;
+    - sinon : loyer et charges du bail.
+    """
+    full = round(float(rent or 0) + float(charges or 0), 2)
+    days_in_month = monthrange(month.year, month.month)[1]
+    first_month = month == first_day(start_date)
+    last_month = end_date is not None and month == first_day(end_date) and end_date.day < days_in_month
+    if first_month and last_month:
+        total = round(full * (end_date.day - start_date.day + 1) / days_in_month, 2)
+    elif last_month:
+        total = round(full * end_date.day / days_in_month, 2)
+    elif first_month and first_amount is not None and not pd.isna(first_amount):
+        total = round(float(first_amount), 2)
+    else:
+        total = full
+    loyer = round(total * float(rent or 0) / full, 2) if full else total
+    return total, loyer, round(total - loyer, 2)
+
+
 def creer_echeances_locatives(reference_date: date | None = None) -> int:
     """Crée une seule fois les débits devenus exigibles à la date de référence.
 
@@ -421,15 +474,17 @@ def creer_echeances_locatives(reference_date: date | None = None) -> int:
             while month <= last_month:
                 due_date = _payment_due_date(month, start_date, int(bail.jour_paiement or 5))
                 if due_date <= reference_date:
-                    first_amount = bail.premiere_echeance
-                    amount = (float(first_amount) if month == first_day(start_date) and not pd.isna(first_amount)
-                              else float(bail.loyer_mensuel or 0) + float(bail.charges_mensuelles or 0))
+                    amount, rent_part, charges_part = calculer_echeance(
+                        month, start_date, None if pd.isna(bail.date_fin) else bail.date_fin,
+                        bail.loyer_mensuel, bail.charges_mensuelles, bail.premiere_echeance,
+                    )
                     result = conn.execute(text(
                         """INSERT IGNORE INTO echeances_locatives
-                           (bail_id,date_echeance,mois_concerne,type_echeance,montant,libelle)
-                           VALUES (:bail_id,:due_date,:month,'Loyer',:amount,:label)"""
+                           (bail_id,date_echeance,mois_concerne,type_echeance,montant,montant_loyer,montant_charges,libelle)
+                           VALUES (:bail_id,:due_date,:month,'Loyer',:amount,:rent,:charges,:label)"""
                     ), {"bail_id": int(bail.id), "due_date": due_date, "month": month,
-                        "amount": amount, "label": f"Loyer et charges — {month.strftime('%m/%Y')}"})
+                        "amount": amount, "rent": rent_part, "charges": charges_part,
+                        "label": f"Loyer et charges — {month.strftime('%m/%Y')}"})
                     created += result.rowcount
                 month = _next_month(month)
     return created
@@ -458,6 +513,10 @@ def leases_for_month(month: date) -> pd.DataFrame:
                   COALESCE((SELECT SUM(e.montant) FROM echeances_locatives e
                     WHERE e.bail_id = l.id AND e.mois_concerne = :month
                       AND e.type_echeance = 'Loyer'), 0) AS due_amount,
+                  (SELECT SUM(e.montant_loyer) FROM echeances_locatives e
+                    WHERE e.bail_id = l.id AND e.mois_concerne = :month AND e.type_echeance = 'Loyer') AS due_rent,
+                  (SELECT SUM(e.montant_charges) FROM echeances_locatives e
+                    WHERE e.bail_id = l.id AND e.mois_concerne = :month AND e.type_echeance = 'Loyer') AS due_charges,
                   COALESCE((SELECT SUM(pa.montant) FROM paiements pa
                     WHERE pa.bail_id = l.id AND pa.mois_concerne = :month), 0) AS paid_amount
            FROM baux l JOIN biens p ON p.id=l.bien_id JOIN locataires t ON t.id=l.locataire_id
@@ -655,7 +714,8 @@ def ecritures_compte_bail(bail_id: int) -> pd.DataFrame:
                 FROM echeances_locatives e WHERE e.bail_id=:bail_id
                 UNION ALL
                 SELECT p.date_paiement AS date_ecriture, 'Crédit' AS nature,
-                       CONCAT('Règlement ', p.origine_paiement), 0 AS debit, p.montant AS credit,
+                       CASE WHEN p.montant < 0 THEN 'Remboursement au locataire'
+                            ELSE CONCAT('Règlement ', p.origine_paiement) END, 0 AS debit, p.montant AS credit,
                        COALESCE(p.reference, '') AS reference, 2 AS ordre_type, p.id AS ordre
                 FROM paiements p WHERE p.bail_id=:bail_id
            ) AS ecritures
@@ -704,8 +764,13 @@ def historique_baux() -> pd.DataFrame:
 
 def terminer_bail(bail_id: int, date_fin: date, date_reception_preavis: date | None,
                   mode_reception_preavis: str | None, auteur_preavis: str | None,
-                  date_fin_preavis: date | None, motif_fin: str | None, notes_fin: str | None) -> None:
-    """Archive les informations de départ, clôture le bail et conserve le dernier loyer du bien."""
+                  date_fin_preavis: date | None, motif_fin: str | None, notes_fin: str | None) -> int:
+    """Clôture le bail, corrige ses échéances et conserve le dernier loyer du bien.
+
+    Les loyers déjà générés pour les mois postérieurs à la fin sont supprimés
+    (les règlements correspondants restent au crédit du compte) et le dernier
+    mois est ramené au prorata des jours. Retourne le nombre d'échéances supprimées.
+    """
     with get_engine().begin() as conn:
         conn.execute(text("""UPDATE baux SET actif=FALSE, date_fin=:date_fin,
                             date_reception_preavis=:date_reception_preavis,
@@ -718,6 +783,143 @@ def terminer_bail(bail_id: int, date_fin: date, date_reception_preavis: date | N
         })
         conn.execute(text("""UPDATE biens b JOIN baux ba ON ba.bien_id=b.id
                              SET b.loyer_base=ba.loyer_mensuel WHERE ba.id=:id"""), {"id": bail_id})
+        removed = conn.execute(text(
+            """DELETE FROM echeances_locatives
+               WHERE bail_id=:id AND type_echeance='Loyer' AND mois_concerne > :last_month"""
+        ), {"id": bail_id, "last_month": first_day(date_fin)}).rowcount
+        bail = conn.execute(text(
+            "SELECT date_debut, loyer_mensuel, charges_mensuelles, premiere_echeance FROM baux WHERE id=:id"
+        ), {"id": bail_id}).mappings().first()
+        if bail:
+            amount, rent_part, charges_part = calculer_echeance(
+                first_day(date_fin), bail["date_debut"], date_fin, bail["loyer_mensuel"],
+                bail["charges_mensuelles"], bail["premiere_echeance"],
+            )
+            conn.execute(text(
+                """UPDATE echeances_locatives SET montant=:amount, montant_loyer=:rent, montant_charges=:charges
+                   WHERE bail_id=:id AND type_echeance='Loyer' AND mois_concerne=:month"""
+            ), {"id": bail_id, "month": first_day(date_fin), "amount": amount, "rent": rent_part, "charges": charges_part})
+    return int(removed or 0)
+
+
+def modifier_bail(bail_id: int, details: dict) -> None:
+    """Modifie les conditions courantes d'un bail ; les échéances déjà créées ne changent pas."""
+    execute(
+        """UPDATE baux SET charges_mensuelles=:charges, mode_charges=:charges_mode, jour_paiement=:payment_day,
+                  reference_caf=:caf_reference, notes=:notes WHERE id=:id""",
+        {**details, "id": int(bail_id)},
+    )
+
+
+def reglements_du_bail(bail_id: int) -> pd.DataFrame:
+    return query(
+        """SELECT id, date_paiement, montant, origine_paiement, mois_concerne, reference, identifiant_transaction
+           FROM paiements WHERE bail_id=:id ORDER BY date_paiement DESC, id DESC""",
+        {"id": int(bail_id)},
+    )
+
+
+def modifier_reglement(reglement_id: int, bail_id: int, mois_concerne: date) -> None:
+    """Réaffecte un règlement (autre bail ou autre mois) sans perdre sa trace bancaire."""
+    execute("UPDATE paiements SET bail_id=:bail_id, mois_concerne=:month WHERE id=:id",
+            {"id": int(reglement_id), "bail_id": int(bail_id), "month": first_day(mois_concerne)})
+
+
+def supprimer_reglement(reglement_id: int) -> int:
+    """Supprime un règlement ; pour une CAF répartie, toutes les parts du virement sont supprimées.
+
+    L'opération bancaire pourra ensuite être réimportée depuis le relevé.
+    """
+    with get_engine().begin() as conn:
+        identifiant = conn.execute(text("SELECT identifiant_transaction FROM paiements WHERE id=:id"),
+                                   {"id": int(reglement_id)}).scalar()
+        if identifiant and "-caf-" in identifiant:
+            prefixe = identifiant.rsplit("-caf-", 1)[0] + "-caf-"
+            return conn.execute(text("DELETE FROM paiements WHERE LEFT(identifiant_transaction, CHAR_LENGTH(:p))=:p"),
+                                {"p": prefixe}).rowcount
+        return conn.execute(text("DELETE FROM paiements WHERE id=:id"), {"id": int(reglement_id)}).rowcount
+
+
+TYPE_ECRITURE_MANUELLE = "Manuel"
+TYPE_RESTITUTION_DEPOT = "Restitution dépôt"
+
+
+def ajouter_ecriture_manuelle(bail_id: int, date_ecriture: date, mois: date, libelle: str, montant: float) -> None:
+    """Ajoute un débit (régularisation, frais…) ou un avoir (montant négatif) au compte."""
+    execute(
+        """INSERT INTO echeances_locatives (bail_id,date_echeance,mois_concerne,type_echeance,montant,libelle)
+           VALUES (:bail_id,:date,:month,:type,:amount,:label)""",
+        {"bail_id": int(bail_id), "date": date_ecriture, "month": first_day(mois),
+         "type": f"{TYPE_ECRITURE_MANUELLE} {os.urandom(6).hex()}", "amount": round(float(montant), 2), "label": libelle},
+    )
+
+
+def ecritures_manuelles(bail_id: int) -> pd.DataFrame:
+    return query(
+        """SELECT id, date_echeance, mois_concerne, libelle, montant, type_echeance FROM echeances_locatives
+           WHERE bail_id=:id AND (type_echeance LIKE 'Manuel %' OR type_echeance=:restitution)
+           ORDER BY date_echeance DESC, id DESC""",
+        {"id": int(bail_id), "restitution": TYPE_RESTITUTION_DEPOT},
+    )
+
+
+def supprimer_ecriture_manuelle(ecriture_id: int) -> None:
+    """Supprime une écriture saisie à la main (les loyers automatiques ne sont pas concernés)."""
+    execute(
+        """DELETE FROM echeances_locatives
+           WHERE id=:id AND (type_echeance LIKE 'Manuel %' OR type_echeance=:restitution)""",
+        {"id": int(ecriture_id), "restitution": TYPE_RESTITUTION_DEPOT},
+    )
+
+
+def depots_a_restituer() -> pd.DataFrame:
+    """Baux terminés dont le dépôt de garantie n'a pas encore été restitué."""
+    return query(
+        """SELECT l.id, l.date_fin AS end_date, CONCAT(p.nom, ' — ', t.prenom, ' ', t.nom) AS label,
+                  COALESCE((SELECT SUM(e.montant) FROM echeances_locatives e
+                            WHERE e.bail_id=l.id AND e.type_echeance='Dépôt de garantie'), 0) AS deposit
+           FROM baux l JOIN biens p ON p.id=l.bien_id JOIN locataires t ON t.id=l.locataire_id
+           WHERE l.actif=FALSE
+             AND NOT EXISTS (SELECT 1 FROM echeances_locatives e WHERE e.bail_id=l.id AND e.type_echeance=:restitution)
+             AND EXISTS (SELECT 1 FROM echeances_locatives e WHERE e.bail_id=l.id AND e.type_echeance='Dépôt de garantie' AND e.montant > 0)
+           ORDER BY l.date_fin""",
+        {"restitution": TYPE_RESTITUTION_DEPOT},
+    )
+
+
+def restituer_depot(bail_id: int, date_restitution: date, montant_restitue: float,
+                    frais_remise_en_etat: float = 0.0, motif: str = "") -> None:
+    """Enregistre la restitution du dépôt de garantie.
+
+    Le dépôt cesse d'être dû (écriture inverse au débit), la somme rendue est
+    un remboursement au locataire, et les éventuels frais de remise en état
+    sont portés au débit. Une retenue pour loyers impayés ne demande aucune
+    écriture : il suffit de rendre moins que le dépôt.
+    """
+    with get_engine().begin() as conn:
+        if conn.execute(text("SELECT COUNT(*) FROM echeances_locatives WHERE bail_id=:id AND type_echeance=:type"),
+                        {"id": int(bail_id), "type": TYPE_RESTITUTION_DEPOT}).scalar():
+            raise ValueError("Le dépôt de garantie de ce bail a déjà été restitué.")
+        deposit = float(conn.execute(text(
+            "SELECT COALESCE(SUM(montant), 0) FROM echeances_locatives WHERE bail_id=:id AND type_echeance='Dépôt de garantie'"
+        ), {"id": int(bail_id)}).scalar() or 0)
+        month = first_day(date_restitution)
+        conn.execute(text(
+            """INSERT INTO echeances_locatives (bail_id,date_echeance,mois_concerne,type_echeance,montant,libelle)
+               VALUES (:id,:date,:month,:type,:amount,'Dépôt de garantie — fin de bail')"""
+        ), {"id": int(bail_id), "date": date_restitution, "month": month, "type": TYPE_RESTITUTION_DEPOT, "amount": -deposit})
+        if frais_remise_en_etat > 0:
+            conn.execute(text(
+                """INSERT INTO echeances_locatives (bail_id,date_echeance,mois_concerne,type_echeance,montant,libelle)
+                   VALUES (:id,:date,:month,:type,:amount,:label)"""
+            ), {"id": int(bail_id), "date": date_restitution, "month": month,
+                "type": f"{TYPE_ECRITURE_MANUELLE} {os.urandom(6).hex()}", "amount": round(float(frais_remise_en_etat), 2),
+                "label": f"Remise en état — {motif}" if motif else "Remise en état"})
+        if montant_restitue > 0:
+            conn.execute(text(
+                """INSERT INTO paiements (bail_id,date_paiement,montant,origine_paiement,reference,mois_concerne)
+                   VALUES (:id,:date,:amount,'Autre','Restitution du dépôt de garantie',:month)"""
+            ), {"id": int(bail_id), "date": date_restitution, "amount": -round(float(montant_restitue), 2), "month": month})
 
 
 def organisation() -> dict:
@@ -777,14 +979,28 @@ def marquer_lettre_preparee(revision_id: int) -> None:
     execute("UPDATE revisions_loyer SET statut='Lettre préparée', lettre_generee_le=CURRENT_TIMESTAMP WHERE id=:id AND statut='Brouillon'", {"id": revision_id})
 
 
-def appliquer_revision_loyer(revision_id: int) -> None:
-    """Met à jour le loyer du bail et conserve la trace de la décision appliquée."""
+def appliquer_revision_loyer(revision_id: int, today: date | None = None) -> None:
+    """Met à jour le loyer et l'IRL de référence du bail, à partir de la date d'effet."""
+    today = today or date.today()
     with get_engine().begin() as conn:
-        revision = conn.execute(text("SELECT bail_id, loyer_apres FROM revisions_loyer WHERE id=:id AND statut IN ('Brouillon','Lettre préparée')"), {"id": revision_id}).mappings().first()
+        revision = conn.execute(text(
+            """SELECT bail_id, loyer_apres, date_effet, indice_nouveau, periode_indice_nouveau
+               FROM revisions_loyer WHERE id=:id AND statut IN ('Brouillon','Lettre préparée')"""
+        ), {"id": revision_id}).mappings().first()
         if revision is None:
             raise ValueError("Cette révision ne peut pas être appliquée.")
-        conn.execute(text("UPDATE baux SET loyer_mensuel=:loyer WHERE id=:bail_id"), {"loyer": revision["loyer_apres"], "bail_id": revision["bail_id"]})
+        if revision["date_effet"] > today:
+            raise ValueError(f"Cette révision prend effet le {revision['date_effet'].strftime('%d/%m/%Y')} : appliquez-la à partir de cette date.")
+        conn.execute(text(
+            """UPDATE baux SET loyer_mensuel=:loyer, indice_irl_reference=:indice, periode_irl_reference=:periode
+               WHERE id=:bail_id"""
+        ), {"loyer": revision["loyer_apres"], "indice": revision["indice_nouveau"],
+            "periode": revision["periode_indice_nouveau"], "bail_id": revision["bail_id"]})
         conn.execute(text("UPDATE revisions_loyer SET statut='Appliquée' WHERE id=:id"), {"id": revision_id})
+
+
+def abandonner_revision_loyer(revision_id: int) -> None:
+    execute("UPDATE revisions_loyer SET statut='Abandonnée' WHERE id=:id AND statut IN ('Brouillon','Lettre préparée')", {"id": revision_id})
 
 
 def annexes_du_bail(bail_id: int) -> pd.DataFrame:

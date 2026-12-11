@@ -104,6 +104,20 @@ L'aide au logement versée au bailleur (tiers payant) se gère **par bail**, ave
 
 Au premier démarrage de cette version, les montants CAF des fiches locataires sont repris une fois dans l'historique de chaque bail, à partir de son mois de début. L'ancienne colonne est conservée en base mais n'est plus utilisée.
 
+### Comptes locatifs, fins de bail et rappels
+
+- **Points d'attention** (tableau de bord) : révisions IRL possibles, impayés, CAF non reçue (à partir du 10 du mois), dépôts de garantie à restituer, fins de bail proches ou dépassées.
+- **Écritures du compte** (tableau de bord) : enregistrer un règlement (y compris sur un bail terminé), ajouter une régularisation de charges, des frais ou un avoir, et corriger un règlement mal affecté (autre compte, autre mois) ou le supprimer. Une opération bancaire supprimée peut être réimportée ; pour une CAF répartie, toutes ses parts sont supprimées ensemble.
+- **Échéances** : créées automatiquement une fois par jour. Elles distinguent loyer et charges ; le premier et le dernier mois sont au prorata. Les quittances reprennent les montants réellement appelés pour le mois (avant révision, prorata).
+- **Fin de bail** : les loyers générés après la date de fin sont retirés et le dernier mois est calculé au prorata. La restitution du dépôt de garantie (montant rendu, frais de remise en état justifiés) solde le compte ; le délai légal est rappelé.
+- **Modifier un bail** (Locations) : charges, mode de charges, jour de paiement, référence CAF et notes ; seules les échéances à venir changent.
+- **Révisions** : la date proposée est l'anniversaire le plus récent de la date prévue au bail, les IRL proposés sont celui du bail et le même trimestre un an plus tard. Une révision ne s'applique qu'à partir de sa date d'effet et met à jour l'IRL de référence du bail.
+- **Quittances** : toutes les quittances d'un mois peuvent être téléchargées en une archive ZIP.
+- **Relevés** : deux opérations identiques (même date, montant et libellé) dans un relevé sont importées comme deux règlements distincts.
+- **Connexion** : 5 essais de mot de passe par quart d'heure et par adresse IP.
+
+Les sauvegardes automatiques couvrent la base MariaDB ; les documents, relevés et DPE déposés sont dans `DATA_DIR` : sauvegardez aussi ce dossier.
+
 ### Mise à jour et vérifications
 
 ```bash
@@ -173,6 +187,10 @@ Use `DB_HOST=host.docker.internal` for MariaDB running on the Docker host, or th
 ### CAF (housing benefit) handling
 
 Housing benefit paid directly to the landlord is tracked **per lease** with an effective-month history (CAF page → *Montants prévus*). Benefit for a month is paid early the following month, so bank imports assign CAF transfers to the previous month by default. Grouped transfers are split using the planned amounts of the covered month. The *Suivi annuel* tab flags months where less than planned was received. On first start, existing per-tenant amounts are copied once into each lease's history.
+
+### Accounts, lease endings, and reminders
+
+The dashboard lists reminders (rent reviews due, arrears, missing CAF, deposits to return, lease endings) and lets you record payments, add charge adjustments, fees or credits, and fix or delete a mismatched payment. Monthly dues are generated once a day, split between rent and charges, with first and last months prorated. Ending a lease removes dues generated after the end date; returning the deposit settles the account. Rent reviews default to the latest anniversary, apply only from their effective date, and update the lease's IRL reference. Receipts use the amounts actually due for the month and can be downloaded as a monthly ZIP. Login is limited to 5 attempts per 15 minutes per IP address. Back up `DATA_DIR` as well as the database.
 
 ### Security, backup, and updates
 

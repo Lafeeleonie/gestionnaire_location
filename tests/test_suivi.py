@@ -11,6 +11,10 @@ from metier.suivi import enrichir_suivi_mensuel, preparer_grand_livre
 class SuiviTests(unittest.TestCase):
     def test_terminer_bail_utilise_le_moteur_configure(self):
         connection = Mock()
+        connection.execute.return_value.rowcount = 0
+        connection.execute.return_value.mappings.return_value.first.return_value = {
+            "date_debut": date(2025, 1, 1), "loyer_mensuel": 500, "charges_mensuelles": 20, "premiere_echeance": None,
+        }
         context = Mock()
         context.__enter__ = Mock(return_value=connection)
         context.__exit__ = Mock(return_value=False)
@@ -21,7 +25,9 @@ class SuiviTests(unittest.TestCase):
             terminer_bail(1, date(2026, 7, 31), None, None, None, None, None, None)
 
         engine.begin.assert_called_once()
-        self.assertEqual(connection.execute.call_count, 2)
+        # clôture, loyer de base du bien, suppression des échéances postérieures,
+        # lecture du bail et prorata du dernier mois : une seule transaction.
+        self.assertEqual(connection.execute.call_count, 5)
 
     def test_echeance_du_premier_mois_ne_precede_pas_le_debut_du_bail(self):
         self.assertEqual(

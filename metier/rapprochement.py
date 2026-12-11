@@ -60,6 +60,10 @@ def lire_operations_positives(raw: pd.DataFrame, date_col: str, description_col:
     operations = operations[operations.amount > 0].copy()
     mask = operations.reference.map(est_operation_filtre)
     resultat = operations[~mask].copy()
+    # Deux opérations identiques (même date, montant et libellé) dans un même
+    # relevé sont deux règlements distincts : on les numérote pour ne pas
+    # prendre la seconde pour un doublon de la première.
+    resultat["occurrence"] = resultat.groupby(["date", "amount", "reference"], sort=False).cumcount()
     resultat.attrs["lignes_filtrees"] = int(mask.sum())
     return resultat
 
@@ -94,4 +98,6 @@ def est_virement_caf(operation: pd.Series) -> bool:
 
 def identifiant_transaction(operation: pd.Series) -> str:
     """Identifiant stable qui permet d'éviter le réimport d'une même opération."""
-    return f"csv-{operation.date}-{float(operation.amount):.2f}-{normalise(operation.reference)[:100]}"
+    base = f"csv-{operation.date}-{float(operation.amount):.2f}-{normalise(operation.reference)[:100]}"
+    occurrence = int(operation.get("occurrence", 0) or 0)
+    return f"{base}-{occurrence + 1}" if occurrence else base

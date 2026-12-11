@@ -25,6 +25,33 @@ def ajouter_un_an(value: date) -> date:
         return value.replace(year=value.year + 1, day=28)
 
 
+def derniere_date_anniversaire(reference: date, today: date) -> date:
+    """Dernière date anniversaire de ``reference`` atteinte à ``today`` (la date elle-même au plus tôt).
+
+    La révision se rattache à la date annuelle prévue au bail : chaque année,
+    c'est l'anniversaire le plus récent qui ouvre le délai d'un an.
+    """
+    anniversaire = reference
+    while ajouter_un_an(anniversaire) <= today:
+        anniversaire = ajouter_un_an(anniversaire)
+    if anniversaire.month == 2 and anniversaire.day == 28 and reference.month == 2 and reference.day == 29:
+        try:
+            anniversaire = anniversaire.replace(day=29)
+        except ValueError:
+            pass
+    return anniversaire
+
+
+def periode_suivante(periode: str | None) -> str | None:
+    """« T1 2025 » → « T1 2026 » : l'indice du même trimestre un an plus tard."""
+    if not periode:
+        return None
+    parties = str(periode).split()
+    if len(parties) != 2 or not parties[1].isdigit():
+        return None
+    return f"{parties[0]} {int(parties[1]) + 1}"
+
+
 def calculer_loyer_revise(loyer_actuel, indice_ancien, indice_nouveau) -> tuple[float, float]:
     """Applique la formule légale : loyer hors charges × nouvel IRL / ancien IRL."""
     ancien = Decimal(str(indice_ancien))

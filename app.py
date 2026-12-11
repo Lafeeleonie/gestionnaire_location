@@ -5,6 +5,8 @@ import re
 import hmac
 from datetime import date
 from hashlib import sha256
+from io import BytesIO
+from zipfile import ZIP_DEFLATED, ZipFile
 from pathlib import Path
 
 import pandas as pd
@@ -13,17 +15,20 @@ import streamlit as st
 from metier.database import (
     active_leases, ajuster_allocations_caf, allocations_caf_mensuelles, comptes_locatifs, creer_echeances_locatives, diagnostic_dpe, ecritures_compte_bail, execute, execute_insert_id, first_day, historique_baux, initialise_database, leases_for_month, transaction_deja_importee,
     baux_caf, enregistrer_prevision_caf, enregistrer_reglements, previsions_caf, supprimer_prevision_caf, versements_caf_annee,
+    abandonner_revision_loyer, ajouter_ecriture_manuelle, depots_a_restituer, ecritures_manuelles, modifier_bail, modifier_reglement,
+    reglements_du_bail, restituer_depot, supprimer_ecriture_manuelle, supprimer_reglement,
     appliquer_revision_loyer, enregistrer_revision_loyer, historique_revisions_loyer, indices_irl,
     annexes_du_bail, archiver_bail_final, dernier_indice_irl, marquer_lettre_preparee, organisation, property_options, query, sauvegarder_annexe_bail, sauvegarder_diagnostic_dpe, sauvegarder_organisation, scalar, terminer_bail, tenant_options, enregistrer_document_locataire, enregistrer_document_locatif, documents_du_locataire, enregistrer_releve_bancaire, releves_bancaires_enregistres,
 )
 from metier.bail import AnnexData, calculer_premiere_echeance_prorata, generate_lease_document
-from metier.authentification import NOM_COOKIE_SESSION, creer_jeton_souvenir, jeton_session_valide
+from metier.alertes import alertes_caf, alertes_depots, alertes_fins_de_bail, alertes_impayes, alertes_revisions
+from metier.authentification import NOM_COOKIE_SESSION, LimiteurTentatives, creer_jeton_souvenir, jeton_session_valide
 from metier.documents import sauvegarder_document_locatif, sauvegarder_releve_bancaire
 from metier.quittances import make_receipt, make_revision_letter
 from metier.caf import bail_caf_individuel, mois_concerne_par_defaut, mois_precedent, mois_proposables, mois_suivant, repartition_caf_collective, suivi_caf_annuel
 from metier.rapprochement import est_virement_caf, identifiant_transaction, lire_dates, lire_operations_positives, normalise, proposition_bail
 from metier.releves_bancaires import lire_releve_csv
-from metier.revision_loyer import ZONES_IRL, calculer_loyer_revise, en_date, verifier_revision
+from metier.revision_loyer import ZONES_IRL, calculer_loyer_revise, derniere_date_anniversaire, en_date, periode_suivante, verifier_revision
 from metier.suivi import enrichir_suivi_mensuel, preparer_grand_livre
 
 st.set_page_config(page_title="Gestion Location", page_icon="🏠", layout="wide")
@@ -60,6 +65,12 @@ def synchroniser_session_navigateur(action: str, grant: str = "") -> str | None:
         on_completed_change=lambda: None,
     )
     return getattr(result, "completed", None)
+
+
+@st.cache_resource
+def limiteur_connexion() -> LimiteurTentatives:
+    """Compteur partagé par toutes les sessions du serveur : 5 essais par quart d'heure et par adresse."""
+    return LimiteurTentatives(maximum=5, fenetre_secondes=900)
 
 
 def exiger_authentification() -> None:
@@ -100,11 +111,19 @@ def exiger_authentification() -> None:
         remember = st.checkbox("Se souvenir de moi pendant 30 jours", value=True)
         submitted = st.form_submit_button("Ouvrir l'application", type="primary")
     if submitted:
+        ip_address = getattr(st.context, "ip_address", None)
+        origin = ip_address if isinstance(ip_address, str) and ip_address else "inconnue"
+        wait = limiteur_connexion().attente_restante(origin)
+        if wait:
+            st.error(f"Trop de tentatives. Réessayez dans {max(1, wait // 60)} minute(s).")
+            st.stop()
         if hmac.compare_digest(submitted_password, password):
+            limiteur_connexion().reussite(origin)
             st.session_state["authenticated"] = True
             if remember:
                 st.session_state["remember_grant"] = creer_jeton_souvenir()
             st.rerun()
+        limiteur_connexion().echec(origin)
         st.error("Mot de passe incorrect.")
     st.stop()
 
@@ -186,13 +205,22 @@ def setup() -> bool:
     return True
 
 
+@st.cache_resource
+def echeances_du_jour(jour: date) -> int:
+    """Crée les échéances devenues exigibles, une seule fois par jour et par serveur.
+
+    Les créations de bail et les clôtures appellent directement la mise à jour.
+    """
+    return creer_echeances_locatives(jour)
+
+
 exiger_authentification()
 
 try:
     setup()
-    # Cette vérification reste hors cache afin de détecter un nouveau mois même
-    # si le serveur Streamlit est resté ouvert entre deux journées.
-    creer_echeances_locatives()
+    # Clé = date du jour : un nouveau jour (ou mois) déclenche une nouvelle
+    # vérification même si le serveur reste ouvert plusieurs jours.
+    echeances_du_jour(date.today())
 except Exception as exc:
     st.error("Connexion à MariaDB impossible. Vérifiez le fichier .env, le réseau et les droits MariaDB.")
     if os.getenv("APP_DEBUG", "").lower() == "true":
@@ -216,6 +244,142 @@ for item in PAGES:
         st.rerun()
 
 
+def afficher_points_attention() -> None:
+    """Rappels utiles : révisions possibles, impayés, CAF manquante, dépôts et fins de bail."""
+    today = date.today()
+    leases_df = active_leases()
+    labelled = leases_df.assign(label=leases_df.property_name + " — " + leases_df.first_name + " " + leases_df.last_name) if not leases_df.empty else leases_df
+    previous_month = mois_precedent(first_day(today))
+    alerts = []
+    if not labelled.empty:
+        alerts += alertes_revisions(labelled, historique_revisions_loyer(), today)
+        alerts += alertes_fins_de_bail(labelled, today)
+    alerts += alertes_impayes(comptes_locatifs())
+    alerts += alertes_caf(allocations_caf_mensuelles(previous_month), previous_month, today)
+    alerts += alertes_depots(depots_a_restituer(), today)
+    if not alerts:
+        st.success("Aucun point d'attention.")
+        return
+    order = {"erreur": 0, "avertissement": 1, "info": 2}
+    with st.expander(f"Points d'attention ({len(alerts)})", expanded=True):
+        for alert in sorted(alerts, key=lambda item: order.get(item.niveau, 3)):
+            icon = {"erreur": ":red[●]", "avertissement": ":orange[●]"}.get(alert.niveau, ":blue[●]")
+            st.markdown(f"{icon} {alert.message}")
+
+
+def choix_mois_recents(key: str, label: str = "Mois concerné", help_text: str | None = None) -> date:
+    current_month = first_day(date.today())
+    month_choices = [current_month]
+    for _ in range(24):
+        month_choices.insert(0, mois_precedent(month_choices[0]))
+    month_choices.append(mois_suivant(current_month))
+    return st.selectbox(label, month_choices, index=month_choices.index(current_month), format_func=month_label, key=key, help=help_text)
+
+
+TYPES_ECRITURES = {
+    "Régularisation de charges (complément dû)": 1,
+    "Régularisation de charges (trop-perçu rendu)": -1,
+    "Réparations locatives / remise en état": 1,
+    "Frais divers": 1,
+    "Avoir / remise accordée": -1,
+}
+
+
+def gestion_ecritures_compte(accounts: pd.DataFrame) -> None:
+    if accounts.empty:
+        st.info("Aucun compte locatif.")
+        return
+    ordered = accounts.sort_values("active", ascending=False)
+    labels = {int(row.id): f"{row.property_name} — {row.first_name} {row.last_name}" + ("" if bool(row.active) else " (bail terminé)")
+              for _, row in ordered.iterrows()}
+    lease_id = int(st.selectbox("Compte locatif", list(labels), format_func=labels.get, key="dashboard_payment_lease"))
+    account = accounts[accounts.id == lease_id].iloc[0]
+    st.metric("Solde du compte", euro(account.balance), help="Négatif : somme due par le locataire ; positif : avance ou trop-perçu.")
+    confirmation = st.session_state.pop("dashboard_payment_confirmation", None)
+    if confirmation:
+        st.success(confirmation)
+
+    credit_tab, debit_tab, fix_tab = st.tabs(["Enregistrer un règlement", "Ajouter une écriture", "Corriger"])
+    with credit_tab:
+        with st.form("manual_payment", clear_on_submit=True, enter_to_submit=False):
+            col1, col2, col3 = st.columns(3)
+            payment_date = col1.date_input("Date", value=date.today())
+            amount = col2.number_input("Montant à créditer (€)", min_value=0.01, step=10.0)
+            source = col3.selectbox("Origine", ["Locataire", "CAF", "Autre"])
+            covered_month = choix_mois_recents("manual_payment_month", help_text="Pour un versement CAF, choisissez le mois couvert par l'aide : en général le mois qui précède le versement.")
+            reference = st.text_input("Référence / commentaire")
+            if st.form_submit_button("Créditer le compte", type="primary"):
+                execute("""INSERT INTO paiements (bail_id,date_paiement,montant,origine_paiement,reference,mois_concerne)
+                           VALUES (:lease_id,:payment_date,:amount,:source,:reference,:month)""",
+                        {"lease_id": lease_id, "payment_date": payment_date, "amount": amount, "source": source, "reference": reference, "month": covered_month})
+                st.session_state["dashboard_payment_confirmation"] = "Compte crédité."
+                st.rerun()
+
+    with debit_tab:
+        st.caption("Régularisation annuelle des charges, frais de remise en état, avoir… Les loyers mensuels restent automatiques.")
+        with st.form("manual_debit", clear_on_submit=True, enter_to_submit=False):
+            c1, c2, c3 = st.columns([2, 1, 1])
+            entry_type = c1.selectbox("Nature", list(TYPES_ECRITURES))
+            entry_date = c2.date_input("Date", value=date.today(), key="manual_debit_date")
+            entry_amount = c3.number_input("Montant (€)", min_value=0.01, step=10.0, key="manual_debit_amount")
+            entry_month = choix_mois_recents("manual_debit_month")
+            detail = st.text_input("Précision", placeholder="Ex. régularisation 2025 : 1 240 € réels pour 1 080 € de provisions")
+            if st.form_submit_button("Ajouter l'écriture", type="primary"):
+                sign = TYPES_ECRITURES[entry_type]
+                label = entry_type.split(" (")[0] + (f" — {detail}" if detail else "")
+                ajouter_ecriture_manuelle(lease_id, entry_date, entry_month, label, sign * entry_amount)
+                st.session_state["dashboard_payment_confirmation"] = f"Écriture ajoutée : {label} ({euro(sign * entry_amount)})."
+                st.rerun()
+        manual = ecritures_manuelles(lease_id)
+        if not manual.empty:
+            st.caption("Écritures saisies à la main")
+            afficher_tableau(manual.rename(columns={"date_echeance": "Date", "libelle": "Libellé", "montant": "Montant"})[["Date", "Libellé", "Montant"]],
+                             hide_index=True, width="stretch", column_config={"Montant": st.column_config.NumberColumn(format="%.2f €")})
+            to_delete = st.selectbox("Écriture à supprimer", manual.id.tolist(), key=f"manual_delete_{lease_id}",
+                                     format_func=lambda value: f"{manual.loc[manual.id == value, 'date_echeance'].iloc[0].strftime('%d/%m/%Y')} — {manual.loc[manual.id == value, 'libelle'].iloc[0]} ({euro(manual.loc[manual.id == value, 'montant'].iloc[0])})")
+            if st.button("Supprimer cette écriture", key=f"manual_delete_button_{lease_id}"):
+                supprimer_ecriture_manuelle(int(to_delete))
+                st.session_state["dashboard_payment_confirmation"] = "Écriture supprimée."
+                st.rerun()
+
+    with fix_tab:
+        payments = reglements_du_bail(lease_id)
+        if payments.empty:
+            st.info("Aucun règlement sur ce compte.")
+        else:
+            st.caption("Réaffectez un règlement mal rapproché (autre compte ou autre mois), ou supprimez-le. Une opération bancaire supprimée peut être réimportée depuis son relevé.")
+            payment_id = st.selectbox(
+                "Règlement", payments.id.tolist(), key=f"fix_payment_{lease_id}",
+                format_func=lambda value: (lambda row: f"{row.date_paiement.strftime('%d/%m/%Y')} — {euro(row.montant)} — {row.origine_paiement} — "
+                                                       f"{month_label(row.mois_concerne) if row.mois_concerne else 'sans mois'} — {str(row.reference or '')[:50]}")(payments[payments.id == value].iloc[0]),
+            )
+            payment = payments[payments.id == payment_id].iloc[0]
+            is_caf_split = "-caf-" in str(payment.identifiant_transaction or "")
+            with st.form(f"fix_payment_form_{payment_id}"):
+                c1, c2 = st.columns(2)
+                target_ids = list(labels)
+                new_lease = c1.selectbox("Compte", target_ids, index=target_ids.index(lease_id), format_func=labels.get)
+                month_choices = sorted({first_day(payment.date_paiement)} | {mois_precedent(first_day(payment.date_paiement))} | {mois_suivant(first_day(payment.date_paiement))}
+                                       | ({payment.mois_concerne} if payment.mois_concerne else set()))
+                current = payment.mois_concerne if payment.mois_concerne in month_choices else first_day(payment.date_paiement)
+                new_month = c2.selectbox("Mois concerné", month_choices, index=month_choices.index(current), format_func=month_label)
+                if st.form_submit_button("Enregistrer la correction"):
+                    modifier_reglement(int(payment_id), int(new_lease), new_month)
+                    st.session_state["dashboard_payment_confirmation"] = "Règlement corrigé."
+                    st.rerun()
+            confirm = st.checkbox(
+                "Je confirme la suppression" + (" de toutes les parts de ce virement CAF réparti" if is_caf_split else " de ce règlement"),
+                key=f"fix_payment_confirm_{payment_id}",
+            )
+            if st.button("Supprimer", disabled=not confirm, key=f"fix_payment_delete_{payment_id}"):
+                removed = supprimer_reglement(int(payment_id))
+                st.session_state["dashboard_payment_confirmation"] = f"{removed} écriture(s) de règlement supprimée(s)."
+                st.rerun()
+
+    st.caption("Historique complet du compte — les plus anciennes écritures figurent en bas.")
+    afficher_ecritures_compte(lease_id, "payment")
+
+
 def dashboard() -> None:
     st.header("Tableau de bord")
     mois_noms = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"]
@@ -231,7 +395,8 @@ def dashboard() -> None:
     if not data.empty:
         data["Locataire"] = data.first_name + " " + data.last_name
     accounts = comptes_locatifs()
-    general_tab, property_tab, outstanding_tab, payment_tab = st.tabs(["Suivi général", "Par appartement", "À relancer", "Encaissements"])
+    afficher_points_attention()
+    general_tab, property_tab, outstanding_tab, payment_tab = st.tabs(["Suivi général", "Par appartement", "À relancer", "Écritures du compte"])
 
     with general_tab:
         if data.empty:
@@ -259,25 +424,25 @@ def dashboard() -> None:
     with property_tab:
         if accounts.empty:
             st.info("Aucun compte locatif n'est encore disponible.")
-            return
-        properties = accounts.property_name.drop_duplicates().tolist()
-        selected_property = st.selectbox("Appartement", properties, key="dashboard_property")
-        property_data = accounts[accounts.property_name == selected_property]
-        total_debits, total_credits, total_balance = property_data.debits.sum(), property_data.credits.sum(), property_data.balance.sum()
-        c1, c2, c3 = st.columns(3)
-        c1.metric("Débits cumulés", euro(total_debits), border=True)
-        c2.metric("Crédits cumulés", euro(total_credits), border=True)
-        c3.metric("Solde du compte", euro(total_balance), border=True)
-        property_view = property_data.assign(Locataire=property_data.first_name + " " + property_data.last_name).rename(columns={
-            "debits": "Débits", "credits": "Crédits", "balance": "Solde", "amount_to_receive": "À recevoir",
-        })
-        st.caption("Récapitulatif complet des comptes")
-        afficher_tableau(property_view[["Locataire", "Débits", "Crédits", "Solde", "À recevoir"]], hide_index=True, width="stretch", column_config={
-            "Débits": st.column_config.NumberColumn(format="%.2f €"), "Crédits": st.column_config.NumberColumn(format="%.2f €"), "Solde": st.column_config.NumberColumn(format="%.2f €"), "À recevoir": st.column_config.NumberColumn(format="%.2f €"),
-        })
-        lease_id = st.selectbox("Voir les écritures du compte", property_data.id.tolist(), format_func=lambda value: f"{property_data.loc[property_data.id == value, 'first_name'].iloc[0]} {property_data.loc[property_data.id == value, 'last_name'].iloc[0]}", key="dashboard_property_ledger")
-        st.caption("Écritures complètes — les plus anciennes figurent en bas.")
-        afficher_ecritures_compte(int(lease_id), "property")
+        else:
+            properties = accounts.property_name.drop_duplicates().tolist()
+            selected_property = st.selectbox("Appartement", properties, key="dashboard_property")
+            property_data = accounts[accounts.property_name == selected_property]
+            total_debits, total_credits, total_balance = property_data.debits.sum(), property_data.credits.sum(), property_data.balance.sum()
+            c1, c2, c3 = st.columns(3)
+            c1.metric("Débits cumulés", euro(total_debits), border=True)
+            c2.metric("Crédits cumulés", euro(total_credits), border=True)
+            c3.metric("Solde du compte", euro(total_balance), border=True)
+            property_view = property_data.assign(Locataire=property_data.first_name + " " + property_data.last_name).rename(columns={
+                "debits": "Débits", "credits": "Crédits", "balance": "Solde", "amount_to_receive": "À recevoir",
+            })
+            st.caption("Récapitulatif complet des comptes")
+            afficher_tableau(property_view[["Locataire", "Débits", "Crédits", "Solde", "À recevoir"]], hide_index=True, width="stretch", column_config={
+                "Débits": st.column_config.NumberColumn(format="%.2f €"), "Crédits": st.column_config.NumberColumn(format="%.2f €"), "Solde": st.column_config.NumberColumn(format="%.2f €"), "À recevoir": st.column_config.NumberColumn(format="%.2f €"),
+            })
+            lease_id = st.selectbox("Voir les écritures du compte", property_data.id.tolist(), format_func=lambda value: f"{property_data.loc[property_data.id == value, 'first_name'].iloc[0]} {property_data.loc[property_data.id == value, 'last_name'].iloc[0]}", key="dashboard_property_ledger")
+            st.caption("Écritures complètes — les plus anciennes figurent en bas.")
+            afficher_ecritures_compte(int(lease_id), "property")
 
     with outstanding_tab:
         outstanding = accounts[accounts.amount_to_receive > 0].copy()
@@ -292,39 +457,7 @@ def dashboard() -> None:
             })
 
     with payment_tab:
-        active_accounts = accounts[accounts.active.astype(bool)] if not accounts.empty else accounts
-        if active_accounts.empty:
-            st.info("Aucun bail actif ne peut être crédité.")
-            return
-        st.subheader("Créditer un compte locatif")
-        labels = {int(row.id): f"{row.property_name} — {row.first_name} {row.last_name}" for _, row in active_accounts.iterrows()}
-        lease_id = st.selectbox("Compte à créditer", list(labels), format_func=labels.get, key="dashboard_payment_lease")
-        with st.form("manual_payment", clear_on_submit=True, enter_to_submit=False):
-            col1, col2, col3 = st.columns(3)
-            payment_date = col1.date_input("Date", value=date.today())
-            amount = col2.number_input("Montant à créditer (€)", min_value=0.01, step=10.0)
-            source = col3.selectbox("Origine", ["Locataire", "CAF", "Autre"])
-            current_month = first_day(date.today())
-            month_choices = [current_month]
-            for _ in range(24):
-                month_choices.insert(0, mois_precedent(month_choices[0]))
-            month_choices.append(mois_suivant(current_month))
-            covered_month = st.selectbox(
-                "Mois concerné", month_choices, index=month_choices.index(current_month), format_func=month_label,
-                help="Pour un versement CAF, choisissez le mois couvert par l'aide : en général le mois qui précède le versement.",
-            )
-            reference = st.text_input("Référence / commentaire")
-            if st.form_submit_button("Créditer le compte", type="primary"):
-                execute("""INSERT INTO paiements (bail_id,date_paiement,montant,origine_paiement,reference,mois_concerne)
-                           VALUES (:lease_id,:payment_date,:amount,:source,:reference,:month)""",
-                        {"lease_id": lease_id, "payment_date": payment_date, "amount": amount, "source": source, "reference": reference, "month": covered_month})
-                st.session_state["dashboard_payment_confirmation"] = "Compte crédité."
-                st.rerun()
-        confirmation = st.session_state.pop("dashboard_payment_confirmation", None)
-        if confirmation:
-            st.success(confirmation)
-        st.caption("Historique complet du compte — les plus anciennes écritures figurent en bas.")
-        afficher_ecritures_compte(int(lease_id), "payment")
+        gestion_ecritures_compte(accounts)
 
 
 def properties() -> None:
@@ -670,7 +803,7 @@ def leases() -> None:
     current = active_leases()
     all_leases = historique_baux()
 
-    summary_tab, create_tab, end_tab, history_tab = st.tabs(["Récapitulatif", "Créer une location", "Terminer un bail", "Historique"])
+    summary_tab, create_tab, edit_tab, end_tab, history_tab = st.tabs(["Récapitulatif", "Créer une location", "Modifier un bail", "Terminer un bail", "Historique"])
 
     with summary_tab:
         st.subheader("État de toutes les locations")
@@ -812,12 +945,18 @@ def leases() -> None:
                 mode = "brouillon" if mode_label == "Brouillon" else "final"
                 db_annexes = annexes_du_bail(int(document_bail))
                 annexes = [AnnexData(row.type_annexe, row.statut, row.date_expiration, row.nom_fichier or "") for _, row in db_annexes.iterrows()]
-                pdf, validation, report, template = generate_lease_document(bail_document, details_sci, annexes, mode)
-                for warning in validation.warnings:
+                try:
+                    pdf, validation, report, template = generate_lease_document(bail_document, details_sci, annexes, mode)
+                except ValueError as exc:
+                    # Ex. bail signé avant le premier modèle juridique disponible :
+                    # le reste de la page (clôture, historique) doit rester utilisable.
+                    st.info(f"Document non généré pour ce bail : {exc}")
+                    pdf, validation, report, template = None, None, {}, None
+                for warning in (validation.warnings if validation else []):
                     st.warning(warning)
-                for error in validation.errors:
+                for error in (validation.errors if validation else []):
                     st.error(error)
-                if report:
+                if report and template:
                     st.caption(f"Contrôle PDF : {report.get('pages', 0)} page(s), version {template.identifier}, hash {report.get('hash', '')[:12]}…")
                 if pdf:
                     filename = re.sub(r"[^a-zA-Z0-9_-]", "_", str(bail_document.property_name))
@@ -831,6 +970,32 @@ def leases() -> None:
                         archiver_bail_final(int(document_bail), template.identifier, mode, report["hash"], pdf, report)
                         st.success("Bail final archivé avec son hash et sa version juridique.")
 
+
+    with edit_tab:
+        st.subheader("Modifier les conditions d'un bail")
+        if current.empty:
+            st.info("Aucun bail actif.")
+        else:
+            edit_labels = {int(row.id): f"{row.property_name} — {row.first_name} {row.last_name}" for _, row in current.iterrows()}
+            edit_id = st.selectbox("Bail", list(edit_labels), format_func=edit_labels.get, key="lease_to_edit")
+            lease_row = current[current.id == edit_id].iloc[0]
+            details_row = query("SELECT reference_caf, notes FROM baux WHERE id=:id", {"id": int(edit_id)}).iloc[0]
+            st.caption(f"Loyer hors charges : {euro(lease_row.monthly_rent)} — il évolue par la page « Révisions de loyer ».")
+            with st.form(f"lease_edit_{edit_id}"):
+                c1, c2, c3 = st.columns(3)
+                new_charges = c1.number_input("Provision / forfait de charges mensuel (€)", min_value=0.0, value=nombre_ou_zero(lease_row.monthly_charges), step=5.0)
+                charges_modes = ["Provision avec régularisation annuelle", "Forfait de charges"]
+                current_mode = texte_ou_vide(lease_row.mode_charges)
+                new_mode = c2.selectbox("Mode de charges", charges_modes, index=charges_modes.index(current_mode) if current_mode in charges_modes else 0)
+                new_day = c3.number_input("Jour habituel de paiement", min_value=1, max_value=28, value=int(nombre_ou_zero(lease_row.payment_day) or 5))
+                new_caf_reference = st.text_input("N° allocataire / référence CAF", value=texte_ou_vide(details_row.reference_caf))
+                new_notes = st.text_area("Notes du bail", value=texte_ou_vide(details_row.notes))
+                st.caption("Les changements s'appliquent aux échéances à venir ; celles déjà créées ne sont pas modifiées. Pour l'écart de charges de l'année écoulée, ajoutez une régularisation depuis le tableau de bord (« Écritures du compte »).")
+                if st.form_submit_button("Enregistrer", type="primary"):
+                    modifier_bail(int(edit_id), {"charges": new_charges, "charges_mode": new_mode, "payment_day": int(new_day),
+                                                 "caf_reference": new_caf_reference or None, "notes": new_notes})
+                    st.session_state["confirmation_creation_bail"] = "Bail mis à jour."
+                    st.rerun()
 
     with end_tab:
         st.subheader("Préparer et terminer un bail")
@@ -854,7 +1019,10 @@ def leases() -> None:
                 c3, c4 = st.columns(2)
                 notice_author = c3.selectbox("Auteur du préavis", ["Locataire", "Bailleur", "Accord amiable", "Autre"])
                 notice_end = c4.date_input("Fin théorique du préavis", value=date.today())
-                end_date = st.date_input("Date effective de libération des lieux", value=date.today())
+                end_date = st.date_input(
+                    "Date de fin du bail", value=date.today(),
+                    help="Le loyer est dû jusqu'à cette date, au prorata du dernier mois : en principe la fin du préavis, ou la remise des clés si elle est plus tardive.",
+                )
                 end_reason = st.selectbox("Motif de fin", ["Congé du locataire", "Congé du bailleur", "Accord amiable", "Fin de bail", "Autre"])
                 end_notes = st.text_area("Observations de fin de bail", placeholder="Ex. état des lieux de sortie et remise des clés à prévoir.")
                 notice_file = st.file_uploader("Lettre de préavis", type=["pdf", "png", "jpg", "jpeg"], key=f"notice_file_{target}")
@@ -865,7 +1033,7 @@ def leases() -> None:
                     elif not confirmation:
                         st.warning("Cochez la confirmation avant de terminer le bail.")
                     else:
-                        terminer_bail(int(target), end_date, notice_received, notice_method, notice_author, notice_end, end_reason, end_notes)
+                        removed = terminer_bail(int(target), end_date, notice_received, notice_method, notice_author, notice_end, end_reason, end_notes)
                         if notice_file is not None:
                             extension = Path(notice_file.name).suffix.lower()
                             document_filename = f"preavis_{notice_received.strftime('%Y-%m-%d')}_{Path(notice_file.name).stem}{extension}"
@@ -874,8 +1042,41 @@ def leases() -> None:
                                 selected_lease.last_name, "preavis", document_filename, notice_file.getvalue(),
                                 notice_file.type or "application/octet-stream",
                             )
-                        st.success("Préavis enregistré et bail terminé. Le dernier loyer révisé est conservé comme loyer de base du bien.")
+                        message = "Bail terminé : dernier mois calculé au prorata, dernier loyer conservé comme loyer de base du bien."
+                        if removed:
+                            message += f" {removed} échéance(s) postérieure(s) à la fin ont été retirées du compte."
+                        st.session_state["confirmation_creation_bail"] = message + " Pensez à restituer le dépôt de garantie ci-dessous."
                         st.rerun()
+
+        st.divider()
+        st.subheader("Restituer un dépôt de garantie")
+        deposits = depots_a_restituer()
+        if deposits.empty:
+            st.info("Aucun dépôt de garantie en attente de restitution.")
+        else:
+            deposit_labels = {int(row.id): f"{row.label} — {euro(row.deposit)} (fin le {row.end_date.strftime('%d/%m/%Y')})" for _, row in deposits.iterrows()}
+            deposit_lease = st.selectbox("Bail terminé", list(deposit_labels), format_func=deposit_labels.get, key="deposit_lease")
+            deposit_row = deposits[deposits.id == deposit_lease].iloc[0]
+            balance = float(comptes_locatifs().set_index("id").loc[int(deposit_lease), "balance"])
+            st.caption(
+                f"Solde actuel du compte : {euro(balance)}. Délai légal : 1 mois après la remise des clés si l'état des lieux de sortie est conforme, 2 mois sinon. "
+                "Pour retenir des loyers impayés, rendez simplement moins que le dépôt ; pour des réparations, indiquez leur montant."
+            )
+            with st.container(border=True):
+                c1, c2, c3 = st.columns(3)
+                refund_date = c1.date_input("Date de restitution", value=date.today(), key=f"deposit_date_{deposit_lease}")
+                repairs = c3.number_input("Frais de remise en état imputés (€)", min_value=0.0, step=10.0, key=f"deposit_repairs_{deposit_lease}")
+                refund = c2.number_input("Montant rendu au locataire (€)", min_value=0.0, value=max(float(deposit_row.deposit) + min(balance, 0.0), 0.0), step=10.0,
+                                         help="Proposé : dépôt diminué des sommes encore dues ; retirez aussi les frais de remise en état.", key=f"deposit_refund_{deposit_lease}")
+                reason = st.text_input("Justification des frais", placeholder="Ex. devis peinture chambre, facture du 12/01", key=f"deposit_reason_{deposit_lease}")
+                st.caption(f"Solde du compte après restitution : {euro(balance + float(deposit_row.deposit) - refund - repairs)} (0 € = compte soldé).")
+                if st.button("Enregistrer la restitution", type="primary", key=f"deposit_submit_{deposit_lease}"):
+                    try:
+                        restituer_depot(int(deposit_lease), refund_date, refund, repairs, reason)
+                        st.session_state["confirmation_creation_bail"] = f"Restitution enregistrée : {euro(refund)} rendus au locataire."
+                        st.rerun()
+                    except ValueError as exc:
+                        st.error(str(exc))
 
     with history_tab:
         st.subheader("Historique des locations")
@@ -916,13 +1117,15 @@ def rent_revisions() -> None:
         labels = {int(row.id): f"{row.property_name} — {row.first_name} {row.last_name}" for _, row in leases_df.iterrows()}
         bail_id = st.selectbox("Bail concerné", list(labels), format_func=labels.get, key="revision_bail")
         bail = leases_df[leases_df.id == bail_id].iloc[0]
-        default_revision_date = en_date(bail["date_revision_loyer"]) if not pd.isna(bail["date_revision_loyer"]) else en_date(bail["start_date"])
+        contract_revision_date = en_date(bail["date_revision_loyer"]) if not pd.isna(bail["date_revision_loyer"]) else en_date(bail["start_date"])
+        # La révision se rattache à l'anniversaire le plus récent de la date prévue au bail.
+        default_revision_date = derniere_date_anniversaire(contract_revision_date, date.today())
 
         with st.expander("Paramètres de révision de ce bail", expanded=not bool(bail["clause_revision_loyer"])):
             st.caption("La clause IRL est obligatoire dans les baux générés. Vérifiez la date et la zone inscrites au contrat.")
             with st.form("revision_bail_settings"):
                 c1, c2, c3 = st.columns(3)
-                date_bail = c1.date_input("Date annuelle prévue au bail", value=default_revision_date)
+                date_bail = c1.date_input("Date annuelle prévue au bail", value=contract_revision_date)
                 zone_bail = c2.selectbox("Zone IRL", ZONES_IRL, index=ZONES_IRL.index(bail["zone_irl"]) if bail["zone_irl"] in ZONES_IRL else 0)
                 renewal_default = en_date(bail["date_dernier_renouvellement"]) if not pd.isna(bail["date_dernier_renouvellement"]) else en_date(bail["start_date"])
                 renewal_date = c3.date_input("Dernier renouvellement", value=renewal_default)
@@ -939,10 +1142,17 @@ def rent_revisions() -> None:
             return
         index_labels = {int(row.id): f"T{row.trimestre} {row.annee} — {float(row.valeur):.2f}".replace(".", ",") for _, row in indices_zone.iterrows()}
         ids = list(index_labels)
-        with st.form("prepare_revision"):
+        periods = {f"T{row.trimestre} {row.annee}": int(row.id) for _, row in indices_zone.iterrows()}
+        # Par défaut : l'IRL de référence inscrit au bail, et le même trimestre un an plus tard.
+        reference_period = texte_ou_vide(bail.get("periode_irl_reference"))
+        old_default = periods.get(reference_period, ids[min(1, len(ids) - 1)])
+        new_default = periods.get(periode_suivante(reference_period), ids[0])
+        if reference_period and periode_suivante(reference_period) not in periods:
+            st.warning(f"L'IRL {periode_suivante(reference_period)} n'est pas encore enregistré : ajoutez-le dans l'onglet « Indices IRL » dès sa publication par l'INSEE.")
+        with st.form(f"prepare_revision_{bail_id}"):
             c1, c2 = st.columns(2)
-            old_id = c1.selectbox("IRL de référence du bail", ids, format_func=index_labels.get, index=min(1, len(ids) - 1))
-            new_id = c2.selectbox("Nouvel IRL publié", ids, format_func=index_labels.get, index=0)
+            old_id = c1.selectbox("IRL de référence du bail", ids, format_func=index_labels.get, index=ids.index(old_default))
+            new_id = c2.selectbox("Nouvel IRL publié", ids, format_func=index_labels.get, index=ids.index(new_default))
             c3, c4 = st.columns(2)
             revision_date = c3.date_input("Date de révision concernée", value=default_revision_date)
             effective_date = c4.date_input("Date d'effet / de demande", value=date.today())
@@ -982,14 +1192,23 @@ def rent_revisions() -> None:
                 document_filename = f"revision_loyer_{revision_id}.pdf"
                 if st.download_button("Télécharger la lettre de révision PDF", data=pdf, file_name=document_filename, mime="application/pdf", type="primary"):
                     classer_document_locatif(int(revision.bail_id), int(bail_info.locataire_id), revision.first_name, revision.last_name, "revisions_loyer", document_filename, pdf)
-            c1, c2 = st.columns(2)
+            c1, c2, c3 = st.columns(3)
             if revision.statut == "Brouillon" and c1.button("Marquer la lettre comme préparée"):
                 marquer_lettre_preparee(int(revision_id))
                 st.rerun()
             if revision.statut in ("Brouillon", "Lettre préparée") and c2.button("Appliquer cette révision au bail"):
-                appliquer_revision_loyer(int(revision_id))
-                st.success("Le loyer hors charges du bail a été mis à jour ; l'historique est conservé.")
+                try:
+                    appliquer_revision_loyer(int(revision_id))
+                    st.session_state["revision_confirmation"] = "Loyer et IRL de référence du bail mis à jour ; l'historique est conservé. Les échéances à venir utilisent le nouveau loyer."
+                    st.rerun()
+                except ValueError as exc:
+                    st.error(str(exc))
+            if revision.statut in ("Brouillon", "Lettre préparée") and c3.button("Abandonner cette révision"):
+                abandonner_revision_loyer(int(revision_id))
                 st.rerun()
+            confirmation = st.session_state.pop("revision_confirmation", None)
+            if confirmation:
+                st.success(confirmation)
 
     with index_tab:
         st.caption("Les valeurs initiales proviennent de l'INSEE. Ajoutez chaque nouvelle publication pour préparer les prochaines révisions.")
@@ -1406,7 +1625,11 @@ def receipts() -> None:
     if data.empty:
         st.info("Aucune location active pour ce mois.")
         return
-    full = data[(data.due_amount.astype(float) > 0) & (data.paid_amount.astype(float) >= data.due_amount.astype(float))]
+    full = data[(data.due_amount.astype(float) > 0) & (data.paid_amount.astype(float) >= data.due_amount.astype(float) - 0.005)]
+    pending = data[(data.due_amount.astype(float) > 0) & (data.paid_amount.astype(float) < data.due_amount.astype(float) - 0.005)]
+    if not pending.empty:
+        st.caption("Pas encore de quittance (règlement incomplet) : " + ", ".join(
+            f"{row.first_name} {row.last_name} ({euro(row.paid_amount)} / {euro(row.due_amount)})" for _, row in pending.iterrows()))
     if full.empty:
         st.warning("Aucune quittance disponible : un règlement complet est nécessaire pour la période choisie.")
         return
@@ -1427,6 +1650,15 @@ def receipts() -> None:
         mime="application/pdf", type="primary",
     ):
         classer_document_locatif(int(lease.id), int(lease.locataire_id), lease.first_name, lease.last_name, "quittances", document_filename, pdf)
+
+    if len(full) > 1:
+        archive = BytesIO()
+        with ZipFile(archive, "w", ZIP_DEFLATED) as bundle:
+            for _, row in full.iterrows():
+                name = re.sub(r"[^a-zA-Z0-9_-]", "_", f"{row.property_name}_{row.last_name}")
+                bundle.writestr(f"quittance_{name}_{month.strftime('%Y_%m')}.pdf", make_receipt(row, month, details_sci))
+        st.download_button(f"Télécharger les {len(full)} quittances du mois (ZIP)", data=archive.getvalue(),
+                           file_name=f"quittances_{month.strftime('%Y_%m')}.zip", mime="application/zip")
 
 
 def settings_sci() -> None:

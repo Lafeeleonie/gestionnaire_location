@@ -15,6 +15,28 @@ def _euro(value: float) -> str:
     return f"{float(value):,.2f} €".replace(",", " ").replace(".", ",")
 
 
+def _nombre(value) -> float | None:
+    return None if value is None or value != value else float(value)
+
+
+def montants_quittance(lease) -> tuple[float, float]:
+    """Loyer et charges réellement appelés pour la période.
+
+    Les montants de l'échéance du mois (prorata d'entrée ou de sortie, loyer
+    avant révision) priment sur les conditions actuelles du bail.
+    """
+    get = lease.get if hasattr(lease, "get") else (lambda key, default=None: lease[key] if key in lease else default)
+    rent, charges = _nombre(get("due_rent")), _nombre(get("due_charges"))
+    if rent is not None and charges is not None:
+        return round(rent, 2), round(charges, 2)
+    due = _nombre(get("due_amount"))
+    rent_bail, charges_bail = float(get("monthly_rent") or 0), float(get("monthly_charges") or 0)
+    if due is not None and due > 0 and abs(due - rent_bail - charges_bail) >= 0.005:
+        charges_part = round(min(charges_bail, due), 2)
+        return round(due - charges_part, 2), charges_part
+    return round(rent_bail, 2), round(charges_bail, 2)
+
+
 def make_receipt(lease, month: date, organisation: dict, issue_date: date | None = None) -> bytes:
     """Génère une quittance pour une période intégralement réglée.
 
@@ -59,17 +81,20 @@ def make_receipt(lease, month: date, organisation: dict, issue_date: date | None
     pdf.setFont("Helvetica-Bold", 10)
     pdf.drawString(2.3 * cm, y - 0.6 * cm, "Détail des sommes versées")
     pdf.setFont("Helvetica", 10)
-    pdf.drawString(2.3 * cm, y - 1.2 * cm, f"Loyer hors charges : {_euro(lease['monthly_rent'])}")
-    if float(lease["monthly_charges"] or 0) != 0:
-        pdf.drawString(8.5 * cm, y - 1.2 * cm, f"Charges : {_euro(lease['monthly_charges'])}")
+    rent, charges = montants_quittance(lease)
+    pdf.drawString(2.3 * cm, y - 1.2 * cm, f"Loyer hors charges : {_euro(rent)}")
+    if charges != 0:
+        pdf.drawString(8.5 * cm, y - 1.2 * cm, f"Charges : {_euro(charges)}")
+    pdf.setFont("Helvetica-Bold", 10)
+    pdf.drawRightString(width - 2.3 * cm, y - 1.2 * cm, f"Total : {_euro(rent + charges)}")
+    pdf.setFont("Helvetica", 10)
     # Aide au logement versée directement au bailleur (tiers payant) : son
     # montant doit apparaître sur la quittance, à côté de la part du locataire.
     caf = lease.get("caf_paid", 0) if hasattr(lease, "get") else 0
     caf = 0.0 if caf is None or caf != caf else float(caf)
     if caf > 0.005:
-        total = float(lease["monthly_rent"] or 0) + float(lease["monthly_charges"] or 0)
         pdf.drawString(2.3 * cm, y - 1.7 * cm, f"Dont aide au logement versée par la CAF : {_euro(caf)}")
-        pdf.drawString(2.3 * cm, y - 2.15 * cm, f"Dont part réglée par le locataire : {_euro(max(total - caf, 0))}")
+        pdf.drawString(2.3 * cm, y - 2.15 * cm, f"Dont part réglée par le locataire : {_euro(max(rent + charges - caf, 0))}")
 
     y -= 4.0 * cm
     pdf.setFont("Helvetica", 10)

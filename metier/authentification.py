@@ -69,3 +69,40 @@ def duree_session_jours() -> int:
         return min(max(int(os.getenv("APP_SESSION_DAYS", "30")), 1), 90)
     except ValueError:
         return 30
+
+
+class LimiteurTentatives:
+    """Limite les essais de mot de passe par origine (adresse IP).
+
+    Après ``maximum`` échecs dans la fenêtre glissante, l'origine est bloquée
+    jusqu'à ce que le plus ancien échec sorte de la fenêtre.
+    """
+
+    def __init__(self, maximum: int = 5, fenetre_secondes: int = 900) -> None:
+        self.maximum = maximum
+        self.fenetre = fenetre_secondes
+        self._echecs: dict[str, list[float]] = {}
+
+    def _recents(self, cle: str, maintenant: float) -> list[float]:
+        recents = [moment for moment in self._echecs.get(cle, []) if maintenant - moment < self.fenetre]
+        if recents:
+            self._echecs[cle] = recents
+        else:
+            self._echecs.pop(cle, None)
+        return recents
+
+    def attente_restante(self, cle: str, maintenant: float | None = None) -> int:
+        """Secondes à attendre avant un nouvel essai (0 si autorisé)."""
+        maintenant = time.time() if maintenant is None else maintenant
+        recents = self._recents(cle, maintenant)
+        if len(recents) < self.maximum:
+            return 0
+        return max(1, int(self.fenetre - (maintenant - recents[-self.maximum])))
+
+    def echec(self, cle: str, maintenant: float | None = None) -> None:
+        maintenant = time.time() if maintenant is None else maintenant
+        self._recents(cle, maintenant)
+        self._echecs.setdefault(cle, []).append(maintenant)
+
+    def reussite(self, cle: str) -> None:
+        self._echecs.pop(cle, None)
