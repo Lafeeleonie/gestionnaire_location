@@ -443,6 +443,7 @@ def dashboard() -> None:
                 "Solde actuel du bail": data.id.map(accounts.set_index("id")["balance"]).round(2),
                 "Loyer et charges": data.due_amount,
                 "Reçu": data.paid_amount,
+                "Versé par le locataire": data.tenant_paid,
                 "À recevoir du locataire": data.locataire_a_recevoir,
                 "À couvrir par la CAF": data.caf_a_recevoir,
                 "État du mois": data.statut,
@@ -453,6 +454,7 @@ def dashboard() -> None:
                 "Solde actuel du bail": "Total des crédits moins total des débits du bail, dépôt de garantie et autres écritures compris.",
                 "Loyer et charges": "Montant appelé pour le mois sélectionné.",
                 "Reçu": "Total des règlements affectés à ce mois, y compris la CAF reçue.",
+                "Versé par le locataire": "Règlements d’origine « Locataire » affectés au mois sélectionné.",
                 "À recevoir du locataire": "Part de l’échéance mensuelle encore à régler après déduction des paiements et de la CAF encore attendue.",
                 "À couvrir par la CAF": "CAF prévue moins CAF reçue, dans la limite de ce qu’il reste à encaisser pour l’échéance.",
                 "CAF perçue": "Montant de CAF crédité pour le mois sélectionné.",
@@ -461,8 +463,8 @@ def dashboard() -> None:
             afficher_tableau(
                 view, hide_index=True, width="stretch",
                 column_order=(
-                    "Bien", "Loyer et charges", "CAF prévue", "CAF perçue", "Locataire",
-                    "État du mois", "Solde actuel du bail",
+                    "Bien", "Locataire", "Loyer et charges", "CAF prévue", "CAF perçue",
+                    "Versé par le locataire", "État du mois", "Solde actuel du bail",
                 ),
                 column_config={
                     nom: st.column_config.NumberColumn(format="%.2f €", help=aide)

@@ -572,6 +572,9 @@ def leases_for_month(month: date) -> pd.DataFrame:
                   COALESCE((SELECT SUM(pa.montant) FROM paiements pa
                     WHERE pa.bail_id = l.id AND pa.mois_concerne = :month
                       AND pa.origine_paiement = 'CAF'), 0) AS caf_paid,
+                  COALESCE((SELECT SUM(pa.montant) FROM paiements pa
+                    WHERE pa.bail_id = l.id AND pa.mois_concerne = :month
+                      AND pa.origine_paiement = 'Locataire'), 0) AS tenant_paid,
                   COALESCE((SELECT SUM(e.montant) FROM echeances_locatives e
                     WHERE e.bail_id = l.id AND e.mois_concerne = :month
                       AND e.type_echeance = 'Loyer'), 0) AS due_amount,

@@ -13,7 +13,7 @@
 
 ## Tableau de bord
 
-- **Suivi général** affiche le loyer et les charges, la CAF prévue puis perçue, le locataire et l'état du mois. La dernière colonne affiche le solde actuel du bail, fondé sur toutes ses écritures. Le menu des colonnes donne accès au total reçu et au reste ventilé entre locataire et CAF. Les écritures détaillées restent accessibles dans **Par appartement**.
+- **Suivi général** affiche le bien et le nom du locataire, puis le loyer et les charges, la CAF prévue et perçue, les règlements du locataire affectés au mois choisi et l'état du mois. La dernière colonne affiche le solde actuel du bail, fondé sur toutes ses écritures. Le menu des colonnes donne accès au total reçu et au reste ventilé entre locataire et CAF. Les écritures détaillées restent accessibles dans **Par appartement**.
 
 ## Baux, documents et IRL
 
@@ -23,6 +23,8 @@
 - **Rappels** — `metier/alertes.py` signale les attestations d’assurance manquantes ou expirées et les diagnostics expirés.
 
 ## Dernière mise à jour
+
+- 12 décembre 2026 (Codex) — Le nom du locataire revient en tête du suivi général et « Versé par le locataire » affiche ses règlements affectés au mois sélectionné, après la CAF perçue. README français et anglais actualisé. Les 66 tests unitaires passent. La requête et l’affichage ont été vérifiés avec des données fictives comprenant des versements de différentes origines et de différents mois.
 
 - 12 décembre 2026 (Claude) — Documents du logement : bouton « Modifier » pour changer le logement, le type, les dates et les notes d'un document déposé. Le fichier est déplacé avec `deplacer_document_bien`, sans jamais écraser un fichier existant. Aucune migration. Vérifications : 66 tests `unittest`, parcours AppTest de déplacement sur MariaDB de test avec des fichiers dans un dossier temporaire.
 
