@@ -34,3 +34,64 @@ def sauvegarder_releve_bancaire(nom_fichier: str, contenu: bytes, annee: int, mo
     chemin = dossier / f"{empreinte}_{_nom_securise(nom_fichier)}"
     chemin.write_bytes(contenu)
     return chemin
+
+
+RACINE_PROJET = Path(__file__).resolve().parents[1]
+RACINE_DOCUMENTS_BIENS = RACINE_PROJET / "data" / "documents" / "biens"
+RACINES_AUTORISEES = (RACINE_PROJET / "data" / "documents", RACINE_PROJET / "data" / "diagnostics")
+
+
+def sauvegarder_document_bien(bien_id: int | None, nom_bien: str, categorie: str, nom_fichier: str,
+                              contenu: bytes, prefixe: str = "") -> Path:
+    """Enregistre un document de logement (ou commun à tous les logements) et renvoie son chemin."""
+    dossier_bien = f"{bien_id:04d}_{_nom_securise(nom_bien)}" if bien_id is not None else "communs"
+    dossier = RACINE_DOCUMENTS_BIENS / dossier_bien / _nom_securise(categorie)
+    dossier.mkdir(parents=True, exist_ok=True)
+    empreinte = sha256(contenu).hexdigest()[:8]
+    chemin = dossier / f"{prefixe + '_' if prefixe else ''}{empreinte}_{_nom_securise(nom_fichier)}"
+    chemin.write_bytes(contenu)
+    return chemin
+
+
+def chemin_relatif(chemin: Path) -> str:
+    return str(chemin.relative_to(RACINE_PROJET)).replace("\\", "/")
+
+
+def chemin_document(relatif: str | None) -> Path | None:
+    """Chemin absolu d'un document enregistré, seulement s'il reste dans les dossiers de données."""
+    if not relatif:
+        return None
+    chemin = (RACINE_PROJET / str(relatif)).resolve()
+    if any(racine.resolve() in chemin.parents for racine in RACINES_AUTORISEES) and chemin.is_file():
+        return chemin
+    return None
+
+
+def lire_document(relatif: str | None) -> bytes | None:
+    chemin = chemin_document(relatif)
+    return chemin.read_bytes() if chemin else None
+
+
+def effacer_document(relatif: str | None) -> None:
+    chemin = chemin_document(relatif)
+    if chemin:
+        chemin.unlink(missing_ok=True)
+
+
+def assembler_pdf(principal: bytes, annexes: list[tuple[str, Path]]) -> tuple[bytes, list[str]]:
+    """Ajoute à la suite d'un PDF les annexes PDF ou images. Renvoie le PDF et les annexes ignorées."""
+    import fitz
+
+    dossier = fitz.open(stream=principal, filetype="pdf")
+    ignorees = []
+    for titre, chemin in annexes:
+        try:
+            if chemin.suffix.lower() == ".pdf":
+                annexe = fitz.open(chemin)
+            else:
+                image = fitz.open(chemin)
+                annexe = fitz.open("pdf", image.convert_to_pdf())
+            dossier.insert_pdf(annexe)
+        except Exception:  # fichier illisible ou format non pris en charge
+            ignorees.append(titre)
+    return dossier.tobytes(garbage=3, deflate=True), ignorees

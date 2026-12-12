@@ -3,15 +3,39 @@
 ## Architecture
 
 - Application privée Streamlit pour un bailleur ou une SCI. `asgi_app.py` sert l’application et les routes de session. `app.py` réunit les écrans. Les règles métier, les accès à MariaDB et les migrations de démarrage se trouvent dans `metier/`.
-- Les documents sont gérés dans `metier/documents.py` et `metier/database.py`. Les fichiers sont conservés dans `DATA_DIR`. Le DPE est rattaché au bien et est également stocké en base, avec une date d’expiration facultative. Les archives de baux générés sont conservées en base.
+- Les documents sont gérés dans `metier/documents.py` (stockage sous `DATA_DIR/documents/`, lecture limitée aux dossiers de données, assemblage PDF) et `metier/database.py`. Trois niveaux sont distingués :
+  - logement : table `documents_bien`, avec `bien_id` NULL pour les documents communs comme la notice d’information ;
+  - bail : table `documents_locatifs`, avec expiration et notes ;
+  - locataire : table `documents_locataire`.
+
+  Les règles de validité et d’annexes sont dans `metier/diagnostics.py`. L’ancienne table `diagnostics_logement` n’est plus lue : ses DPE ont été repris une fois (migration `dpe_vers_documents_bien`). Les PDF de baux finaux archivés restent en base (`archives_baux`).
 - Le [README](README.md) documente l’installation, l’utilisation et les sauvegardes. Les essais utilisent une configuration de test et des données fictives.
 
 ## Baux, documents et IRL
 
-- **Baux** — `metier/bail.py` valide les données et génère des PDF brouillon ou final avec un modèle juridique versionné. `Locations` gère les baux et le suivi de leurs annexes. `Appartements` permet déjà de déposer, remplacer et télécharger un DPE par logement.
-- **IRL** — `metier/revision_loyer.py` calcule et vérifie la révision. La page `Révisions de loyer` prépare la révision, permet de télécharger le courrier PDF depuis l’historique, puis applique la révision sur action explicite.
-- **Travaux fonctionnels en cours** — Comparer le bail et l’état des lieux aux anciens modèles fournis, vérifier les exigences françaises applicables, prévoir le dépôt du bail signé et la réutilisation des documents du logement, rendre l’état des lieux éditable et imprimable et fiabiliser le parcours de révision IRL et son courrier.
+- **Baux** — `metier/bail.py` génère un contrat complet selon les rubriques I à XI du contrat type. La version juridique dépend de la date de signature : `bail_nu_2015`, `bail_nu_2025`, puis `bail_nu_2026` à partir du 1er octobre 2026 (décret n° 2026-596). Les annexes manquantes produisent des avertissements et ne bloquent pas l’édition. Les valeurs « À compléter » comptent comme des informations manquantes. Les clauses propres à chaque bail sont dans les colonnes de `baux` (`lieu_signature`, `autres_preneurs`, `garantie_type`, `loyer_precedent`…). L’onglet `Locations → Contrat et documents` réunit les clauses, les annexes, l’édition du bail, l’état des lieux et les documents signés.
+- **État des lieux** — `metier/etat_des_lieux.py` produit un formulaire imprimable d’entrée ou de sortie (décret n° 2016-382). Les pièces sont proposées d’après le logement et restent modifiables. Rien n’est enregistré en base : le document signé est déposé ensuite comme pièce du bail.
+- **IRL** — `metier/revision_loyer.py` (`periodes_pour_revision`, `situation_revision`) compare l’indice du trimestre du bail publié à la date de révision à celui de l’année précédente. `metier/irl_insee.py` interroge l’API SDMX publique de l’INSEE pour les séries Métropole, Corse et Outre-mer. Le courrier de révision (`metier/quittances.py`) se télécharge dès l’enregistrement. L’application au bail recalcule les loyers déjà appelés à partir du mois qui suit la date d’effet, ou du mois même si l’effet tombe le 1er.
+- **Rappels** — `metier/alertes.py` signale les attestations d’assurance manquantes ou expirées et les diagnostics expirés.
 
 ## Dernière mise à jour
 
-- 12 décembre 2026 — Consignes `AGENTS.md` adaptées au dépôt et création de ce contexte. Les 49 tests `unittest` de la version de départ passent. Le chantier fonctionnel sur les baux, les documents et l’IRL se poursuit en parallèle.
+- 12 décembre 2026 (Claude) — Le chantier « bail, documents, état des lieux et IRL » est terminé :
+  - contrat complet ;
+  - documents par logement avec validité ;
+  - annexes automatiques ;
+  - dossier PDF unique ;
+  - état des lieux imprimable ;
+  - pièces signées par bail ;
+  - parcours de révision refait, avec import des IRL depuis l’INSEE.
+
+  Vérifications effectuées :
+  - 63 tests `unittest` réussis ;
+  - intégration sur MariaDB de test, avec une base vide et une base existante, `initialise_database` lancée deux fois, reprise des DPE et révision appliquée aux échéances ;
+  - parcours testés avec `streamlit.testing` (AppTest) : tableau de bord, Appartements, les 5 étapes de « Contrat et documents », révision complète, import INSEE ;
+  - rendu PDF relu en image.
+
+  Points ouverts :
+  - Streamlit n’a pas été lancé dans un navigateur, car `instruction.txt` l’interdit sur ce poste ;
+  - les dépôts de fichiers n’ont été testés qu’au niveau de la base ;
+  - la colocation reste gérée avec un seul compte locatif par bail : les autres preneurs figurent uniquement au contrat.

@@ -93,3 +93,28 @@ def alertes_fins_de_bail(baux: pd.DataFrame, today: date, horizon_jours: int = 6
         elif fin < today:
             alertes.append(Alerte("avertissement", f"{bail['label']} : date de fin dépassée ({fin.strftime('%d/%m/%Y')}) mais bail encore actif — clôturez-le dans « Locations »."))
     return alertes
+
+
+def alertes_documents(documents_biens: pd.DataFrame, assurances: pd.DataFrame, today: date) -> list[Alerte]:
+    """Attestations d'assurance manquantes ou expirées, diagnostics expirés des logements."""
+    alertes = []
+    for _, bail in assurances.iterrows():
+        nom = f"{bail['property_name']} — {bail['first_name']} {bail['last_name']}"
+        expiration = bail.get("date_expiration")
+        if int(bail.get("nombre") or 0) == 0:
+            alertes.append(Alerte("info", f"{nom} : aucune attestation d'assurance enregistrée (Locations → Contrat et documents)."))
+        elif expiration is not None and not pd.isna(expiration):
+            expiration = en_date(expiration)
+            if expiration < today:
+                alertes.append(Alerte("avertissement", f"{nom} : attestation d'assurance expirée le {expiration.strftime('%d/%m/%Y')}, "
+                                                       "demandez la nouvelle."))
+            elif (expiration - today).days <= 30:
+                alertes.append(Alerte("info", f"{nom} : attestation d'assurance à renouveler avant le {expiration.strftime('%d/%m/%Y')}."))
+    for _, document in documents_biens.iterrows():
+        if document["type_document"] not in ("DPE", "Plomb (CREP)", "Électricité", "Gaz"):
+            continue
+        expiration = document.get("date_expiration")
+        if expiration is not None and not pd.isna(expiration) and en_date(expiration) < today:
+            alertes.append(Alerte("info", f"{document['property_name']} : {document['type_document']} expiré depuis le "
+                                          f"{en_date(expiration).strftime('%d/%m/%Y')}, à refaire avant la prochaine location."))
+    return alertes

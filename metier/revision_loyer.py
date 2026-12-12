@@ -95,3 +95,65 @@ def verifier_revision(bail, date_revision: date, date_effet: date) -> tuple[list
 
     avertissements.append("La hausse porte sur le loyer hors charges et s'applique à compter de la demande, sans rétroactivité.")
     return blocages, avertissements
+
+
+def publication_estimee(annee: int, trimestre: int) -> date:
+    """Date habituelle de publication d'un IRL par l'INSEE (mi-avril, mi-juillet, mi-octobre, mi-janvier)."""
+    if trimestre == 4:
+        return date(annee + 1, 1, 15)
+    return date(annee, 3 * trimestre + 1, 15)
+
+
+def trimestre_de(periode: str | None) -> int | None:
+    """« T3 2025 » → 3."""
+    if not periode:
+        return None
+    texte = str(periode).strip().upper()
+    if len(texte) >= 2 and texte[0] == "T" and texte[1].isdigit() and 1 <= int(texte[1]) <= 4:
+        return int(texte[1])
+    return None
+
+
+def periodes_pour_revision(trimestre: int, date_revision: date) -> tuple[str, str]:
+    """IRL à comparer pour une révision : le dernier indice du trimestre prévu au bail publié
+    à la date de révision, et celui du même trimestre un an plus tôt.
+
+    Comparer deux indices distants d'un an évite de rattraper une révision
+    oubliée : la hausse ne peut pas dépasser la variation annuelle de l'IRL.
+    """
+    annee = date_revision.year
+    while publication_estimee(annee, trimestre) > date_revision:
+        annee -= 1
+    return f"T{trimestre} {annee - 1}", f"T{trimestre} {annee}"
+
+
+def situation_revision(bail, revisions_bail: pd.DataFrame, periodes_connues: set[str], today: date) -> dict:
+    """État de la révision annuelle d'un bail, pour la liste « À faire »."""
+    debut = en_date(bail["start_date"])
+    reference = bail.get("date_revision_loyer")
+    reference = debut if reference is None or pd.isna(reference) else en_date(reference)
+    anniversaire = derniere_date_anniversaire(reference, today)
+    if anniversaire <= debut:
+        anniversaire = ajouter_un_an(reference) if reference <= debut else reference
+    trimestre = trimestre_de(bail.get("periode_irl_reference"))
+    ancienne, nouvelle = periodes_pour_revision(trimestre, anniversaire) if trimestre else (None, None)
+    limite = ajouter_un_an(anniversaire)
+    situation = {"anniversaire": anniversaire, "limite": limite, "periode_ancienne": ancienne,
+                 "periode_nouvelle": nouvelle, "revision_id": None}
+    if not bool(bail.get("clause_revision_loyer", False)):
+        return {**situation, "etat": "Clause de révision à confirmer", "niveau": "avertissement"}
+    if anniversaire > today:
+        return {**situation, "etat": f"Première révision possible le {anniversaire.strftime('%d/%m/%Y')}", "niveau": "info"}
+    if not revisions_bail.empty:
+        recentes = revisions_bail[(revisions_bail["date_revision"].map(en_date) >= anniversaire)
+                                  & (revisions_bail["statut"] != "Abandonnée")]
+        if not recentes.empty:
+            derniere = recentes.sort_values("id").iloc[-1]
+            etat = "Révisée" if derniere["statut"] == "Appliquée" else f"En cours ({str(derniere['statut']).lower()})"
+            return {**situation, "etat": etat, "niveau": "ok" if etat == "Révisée" else "info", "revision_id": int(derniere["id"])}
+    if trimestre is None:
+        return {**situation, "etat": "IRL de référence du bail à renseigner", "niveau": "avertissement"}
+    if nouvelle not in periodes_connues or ancienne not in periodes_connues:
+        manquant = nouvelle if nouvelle not in periodes_connues else ancienne
+        return {**situation, "etat": f"IRL {manquant} à importer", "niveau": "avertissement"}
+    return {**situation, "etat": f"À faire avant le {limite.strftime('%d/%m/%Y')}", "niveau": "a_faire"}

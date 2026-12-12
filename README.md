@@ -87,7 +87,7 @@ La pile crée un dump MariaDB compressé au démarrage puis toutes les 24 h dans
 - Pour un accès distant, privilégiez un VPN ou un reverse proxy avec HTTPS et une authentification supplémentaire. Le mot de passe intégré est une protection minimale, pas une gestion complète d'utilisateurs ou de rôles.
 - L'option « Se souvenir de moi » crée un cookie de session signé, `HttpOnly`, valable 30 jours. Définissez une `APP_SESSION_SECRET` longue et unique ; activez `APP_COOKIE_SECURE=true` dès que le reverse proxy utilise HTTPS.
 - Limitez les droits du dossier `data/` au compte qui exécute l'application/Docker ; chiffrez le disque et les sauvegardes si elles quittent le poste.
-- Les fichiers téléversés sont stockés dans `data/`, les DPE sont aussi stockés en base. Ne partagez pas ce dossier ni un dump MariaDB.
+- Les fichiers téléversés (diagnostics, baux signés, états des lieux, attestations, pièces d'identité) sont stockés dans `data/documents/` ; seuls les PDF de baux archivés sont aussi en base. Ne partagez pas ce dossier ni un dump MariaDB.
 - `APP_DEBUG` reste désactivé par défaut : ne le passez à `true` que temporairement pendant un diagnostic local.
 - Avant chaque publication : `git status --ignored` et vérifiez qu'aucun fichier personnel, `.env`, export ou sauvegarde n'est listé comme fichier à ajouter.
 
@@ -112,12 +112,34 @@ Au premier démarrage de cette version, les montants CAF des fiches locataires s
 - **Échéances** : créées automatiquement une fois par jour. Elles distinguent loyer et charges ; le premier et le dernier mois sont au prorata. Les quittances reprennent les montants réellement appelés pour le mois (avant révision, prorata).
 - **Fin de bail** : les loyers générés après la date de fin sont retirés et le dernier mois est calculé au prorata. La restitution du dépôt de garantie (montant rendu, frais de remise en état justifiés) solde le compte ; le délai légal est rappelé.
 - **Modifier un bail** (Locations) : charges, mode de charges, jour de paiement, référence CAF et notes ; seules les échéances à venir changent.
-- **Révisions** : la date proposée est l'anniversaire le plus récent de la date prévue au bail, les IRL proposés sont celui du bail et le même trimestre un an plus tard. Une révision ne s'applique qu'à partir de sa date d'effet et met à jour l'IRL de référence du bail.
+- **Révisions** : voir ci-dessous.
 - **Quittances** : toutes les quittances d'un mois peuvent être téléchargées en une archive ZIP.
 - **Relevés** : deux opérations identiques (même date, montant et libellé) dans un relevé sont importées comme deux règlements distincts.
 - **Connexion** : 5 essais de mot de passe par quart d'heure et par adresse IP.
 
 Les sauvegardes automatiques couvrent la base MariaDB ; les documents, relevés et DPE déposés sont dans `DATA_DIR` : sauvegardez aussi ce dossier.
+
+### Baux, documents et états des lieux
+
+- **Documents du logement** (Appartements → *Documents du logement*) : déposez une seule fois le DPE, le constat plomb (CREP), les états électricité et gaz, l'état des risques (ERP), l'amiante, le bruit, la surface ou l'extrait du règlement de copropriété. La validité est calculée à partir de la date de réalisation : DPE 10 ans (DPE antérieurs au 1er juillet 2021 : fin 2022 ou fin 2024), CREP 6 ans s'il révèle du plomb, électricité et gaz 6 ans, ERP 6 mois. Le tableau indique les diagnostics attendus pour le logement (CREP si construit avant 1949, règlement si copropriété, gaz si le chauffage ou l'eau chaude est au gaz). La notice d'information et la grille de vétusté se déposent dans *Documents communs à tous les logements*. Les DPE déposés avec l'ancienne version sont repris automatiquement.
+- **Contrat et documents** (Locations), par bail :
+  1. *Clauses du contrat* : date et lieu de signature, autres preneurs (solidaires), mode de paiement, garantie (caution ou Visale), travaux depuis le précédent locataire, dernier loyer du précédent locataire (proposé d'après l'historique s'il est parti depuis moins de 18 mois), date de révision et IRL de référence, zone tendue, servitude de résidence principale, conditions particulières.
+  2. *Annexes* : statut de chaque annexe à la date de signature, d'après les documents du logement et du bail. Réglage manuel possible : « Non applicable » ou « Remise sur papier ».
+  3. *Bail à imprimer* : brouillon ou final. Le contrat suit les rubriques I à XI du contrat type. Il contient notamment la clause résolutoire (six semaines après un commandement de payer), la clause de solidarité, l'assurance pour le compte du locataire, la révision IRL, le détail du dépôt de garantie, les obligations des deux parties et les congés. Les paraphes figurent sur chaque page. Les annexes manquantes ne bloquent pas l'édition : elles sont signalées. Le bouton *Bail + annexes en un seul PDF* assemble le bail et les annexes déposées (PDF ou images). *Archiver cette version* conserve en base le PDF final et son empreinte.
+  4. *État des lieux* : entrée ou sortie, à imprimer, avec les pièces proposées d'après le nombre de pièces et les annexes du logement (modifiables), les compteurs, les clés et les mentions légales (complément sous 10 jours, délais de restitution du dépôt).
+  5. *Documents signés* : bail signé, états des lieux signés, attestation d'assurance (valable 1 an par défaut, rappel sur le tableau de bord), acte de cautionnement, avenant…
+- **Révisions de loyer** : l'onglet *À faire* indique pour chaque bail la date de révision, la date limite de demande (un an) et les IRL à comparer. Ce sont l'IRL du trimestre du bail publié à la date de révision et celui de l'année précédente : une révision oubliée ne se rattrape pas. *Importer les derniers IRL depuis l'INSEE* interroge l'API publique de l'INSEE ; aucune donnée personnelle n'est envoyée. Sans accès internet, la saisie manuelle reste possible. *Préparer une révision* affiche le nouveau loyer en direct. Après enregistrement, vous téléchargez le courrier : lettre recommandée, montant total charges comprises, rappel CAF. Le téléchargement classe le courrier dans les documents du locataire. *Appliquer au bail* met à jour le loyer, l'IRL de référence et les loyers déjà appelés à partir de la date d'effet. Si la date d'effet tombe en cours de mois, le nouveau loyer s'applique au mois suivant.
+
+Sources juridiques, vérifiées le 12/12/2026 :
+- loi n° 89-462 du 6 juillet 1989 (articles 3, 3-2, 4, 6, 7, 8-1, 10, 15, 17-1, 22, 22-1 et 24) ;
+- décret n° 2015-587 du 29 mai 2015 (contrat type), modifié par le décret n° 2026-596 du 6 juillet 2026 pour les baux signés à partir du 1er octobre 2026 ;
+- décret n° 2016-382 du 30 mars 2016 (état des lieux) ;
+- décrets n° 87-712 et 87-713 du 26 août 1987 (réparations locatives, charges) ;
+- décret n° 2002-120 du 30 janvier 2002 (décence) ;
+- loi n° 2023-668 du 27 juillet 2023 (clause résolutoire) ;
+- IRL : séries INSEE 001515333 (Métropole), 010760507 (Corse) et 010760509 (Outre-mer).
+
+Faites relire le modèle par un professionnel en cas de situation particulière : colocation, meublé, logement conventionné, zone d'encadrement des loyers.
 
 ### Mise à jour et vérifications
 
@@ -191,7 +213,18 @@ Housing benefit paid directly to the landlord is tracked **per lease** with an e
 
 ### Accounts, lease endings, and reminders
 
-The dashboard lists reminders (rent reviews due, arrears, missing CAF, deposits to return, lease endings) and lets you record payments, add charge adjustments, fees or credits, and fix or delete a mismatched payment. Monthly dues are generated once a day, split between rent and charges, with first and last months prorated. Ending a lease removes dues generated after the end date; returning the deposit settles the account. Rent reviews default to the latest anniversary, apply only from their effective date, and update the lease's IRL reference. Receipts use the amounts actually due for the month and can be downloaded as a monthly ZIP. Login is limited to 5 attempts per 15 minutes per IP address. Back up `DATA_DIR` as well as the database.
+The dashboard lists reminders (rent reviews due, arrears, missing CAF, deposits to return, lease endings) and lets you record payments, add charge adjustments, fees or credits, and fix or delete a mismatched payment. Monthly dues are generated once a day, split between rent and charges, with first and last months prorated. Ending a lease removes dues generated after the end date; returning the deposit settles the account. Receipts use the amounts actually due for the month and can be downloaded as a monthly ZIP. Login is limited to 5 attempts per 15 minutes per IP address. Back up `DATA_DIR` as well as the database.
+
+### Leases, documents, and inventories
+
+- **Property documents** (*Appartements → Documents du logement*): upload the DPE and other diagnostics once per property. Their validity is computed from the survey date. The list shows which diagnostics the property needs. The tenant information notice and wear grid are uploaded once for all properties. DPE files from earlier versions are migrated automatically.
+- **Contract and documents** (*Locations → Contrat et documents*), per lease:
+  1. lease clauses: signature date and place, co-tenants, payment method, guarantee, works, previous tenant's rent, IRL reference, special conditions;
+  2. annex status;
+  3. printable lease following the official template (sections I–XI) with the termination clause, joint liability, insurance on the tenant's behalf, IRL review, deposit rules, and initials on every page, plus a single PDF bundling the uploaded annexes;
+  4. printable entry or exit inventory;
+  5. signed documents (signed lease, inventories, yearly insurance certificate with reminder, guarantee deed).
+- **Rent reviews**: the *À faire* tab lists each lease's review date, deadline, and indices to compare (same quarter one year apart). IRL values can be imported from INSEE's public API. The review letter is available as soon as the review is saved. Applying it updates the lease and any dues already generated from the effective date.
 
 ### Security, backup, and updates
 

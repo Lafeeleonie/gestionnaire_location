@@ -1,0 +1,225 @@
+"""État des lieux d'entrée ou de sortie à imprimer (décret n° 2016-382 du 30 mars 2016)."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import date
+from io import BytesIO
+from xml.sax.saxutils import escape
+
+from reportlab.lib import colors
+from reportlab.lib.enums import TA_CENTER
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+from reportlab.lib.units import cm
+from reportlab.pdfgen import canvas
+from reportlab.platypus import CondPageBreak, KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+
+ELEMENTS_COMMUNS = ["Sol", "Murs", "Plafond", "Plinthes", "Porte / poignée / serrure", "Fenêtres / vitres / volets",
+                    "Menuiseries", "Électricité / prises / interrupteurs / éclairage", "Chauffage / radiateurs"]
+
+TYPES_PIECES = {
+    "Entrée / dégagement": ["Sol", "Murs", "Plafond", "Plinthes", "Porte d'entrée / serrure / judas", "Sonnette / interphone",
+                            "Électricité / prises / interrupteurs / éclairage", "Placards / rangements"],
+    "Séjour": ELEMENTS_COMMUNS + ["Placards / rangements"],
+    "Chambre": ELEMENTS_COMMUNS + ["Placards / rangements"],
+    "Cuisine": ELEMENTS_COMMUNS + ["Plaques de cuisson", "Four / hotte", "Évier / robinetterie", "Meubles / plan de travail",
+                                   "Crédence / faïence", "Ventilation / VMC"],
+    "Séjour / cuisine": ELEMENTS_COMMUNS + ["Placards / rangements", "Plaques de cuisson", "Four / hotte", "Évier / robinetterie",
+                                            "Meubles / plan de travail", "Crédence / faïence", "Ventilation / VMC"],
+    "Salle d'eau / salle de bains": ["Sol", "Murs / faïence", "Plafond", "Porte / poignée", "Fenêtre / vitre",
+                                     "Électricité / prises / éclairage", "Chauffage / sèche-serviettes", "Douche / baignoire / paroi",
+                                     "Lavabo / meuble vasque", "Robinetterie", "Joints silicone", "Ventilation / VMC", "Miroir / accessoires"],
+    "WC": ["Sol", "Murs", "Plafond", "Porte / poignée", "Cuvette / abattant / chasse d'eau", "Lave-mains / robinetterie",
+           "Électricité / éclairage", "Ventilation"],
+    "Annexe (cave, balcon, garage…)": ["Sol", "Murs", "Plafond", "Porte / accès / serrure", "Éclairage", "Équipements"],
+    "Équipements généraux": ["Détecteur de fumée (présence et test)", "Tableau électrique / disjoncteur", "Chauffe-eau / ballon",
+                             "Chaudière (si présente)", "Ventilation générale / VMC", "Boîte aux lettres", "Interphone / digicode"],
+}
+
+ETATS = ["Mauvais", "Moyen", "Bon", "Très bon"]
+
+
+@dataclass
+class Piece:
+    nom: str
+    type_piece: str
+
+
+@dataclass
+class DonneesEtatDesLieux:
+    sortie: bool
+    date_etat: date | None
+    bailleur: str
+    adresse_bailleur: str
+    locataires: list[str]
+    adresse_logement: str
+    type_logement: str
+    surface: str
+    pieces_principales: str
+    pieces: list[Piece]
+    compteurs: list[str] = field(default_factory=lambda: ["Électricité (n° PDL)", "Eau froide"])
+    cles: list[tuple[str, str]] = field(default_factory=list)
+    date_entree: date | None = None
+
+
+def pieces_par_defaut(nombre_pieces: float | None, annexes: str = "") -> list[Piece]:
+    """Pièces proposées : séjour/cuisine, chambres, salle d'eau, annexes, équipements."""
+    pieces = [Piece("Entrée", "Entrée / dégagement"), Piece("Séjour / cuisine", "Séjour / cuisine")]
+    chambres = max(int(nombre_pieces or 1) - 1, 0)
+    pieces += [Piece(f"Chambre {numero}" if chambres > 1 else "Chambre", "Chambre") for numero in range(1, chambres + 1)]
+    pieces += [Piece("Salle d'eau", "Salle d'eau / salle de bains"), Piece("WC", "WC")]
+    for annexe in [partie.strip() for partie in (annexes or "").replace(";", ",").split(",") if partie.strip()]:
+        pieces.append(Piece(annexe[:40].capitalize(), "Annexe (cave, balcon, garage…)"))
+    pieces.append(Piece("Équipements généraux", "Équipements généraux"))
+    return pieces
+
+
+def compteurs_par_defaut(chauffage: str = "", eau_chaude: str = "") -> list[str]:
+    compteurs = ["Électricité (n° PDL)", "Eau froide"]
+    if "collecti" in (eau_chaude or "").lower():
+        compteurs.append("Eau chaude")
+    if "gaz" in f"{chauffage} {eau_chaude}".lower():
+        compteurs.append("Gaz (n° PCE)")
+    return compteurs
+
+
+class _PageNumerotee(canvas.Canvas):
+    """Numérotation « page X / Y » et emplacement des paraphes sur chaque page."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._etats = []
+
+    def showPage(self):
+        self._etats.append(dict(self.__dict__))
+        self._startPage()
+
+    def save(self):
+        total = len(self._etats)
+        for etat in self._etats:
+            self.__dict__.update(etat)
+            self.setFont("Helvetica", 7.5)
+            self.drawString(1.5 * cm, 1.0 * cm, "État des lieux — Décret n° 2016-382 du 30 mars 2016")
+            self.drawCentredString(A4[0] / 2, 1.0 * cm, f"Page {self._pageNumber} / {total}")
+            self.drawRightString(A4[0] - 1.5 * cm, 1.0 * cm, "Paraphes : ............ / ............")
+            super().showPage()
+        super().save()
+
+
+def _p(texte: str, style) -> Paragraph:
+    return Paragraph(escape(texte).replace("\n", "<br/>"), style)
+
+
+def generer_etat_des_lieux(donnees: DonneesEtatDesLieux) -> bytes:
+    buffer = BytesIO()
+    document = SimpleDocTemplate(buffer, pagesize=A4, leftMargin=1.5 * cm, rightMargin=1.5 * cm, topMargin=1.4 * cm,
+                                 bottomMargin=1.6 * cm, title="État des lieux de " + ("sortie" if donnees.sortie else "entrée"))
+    styles = getSampleStyleSheet()
+    titre = ParagraphStyle("EdlTitre", parent=styles["Title"], fontName="Helvetica-Bold", fontSize=15, leading=18, alignment=TA_CENTER, spaceAfter=2)
+    sous_titre = ParagraphStyle("EdlSous", parent=styles["BodyText"], fontName="Helvetica", fontSize=8.5, alignment=TA_CENTER, spaceAfter=8)
+    section = ParagraphStyle("EdlSection", parent=styles["Heading3"], fontName="Helvetica-Bold", fontSize=10.5, spaceBefore=8, spaceAfter=4, keepWithNext=True)
+    texte = ParagraphStyle("EdlTexte", parent=styles["BodyText"], fontName="Helvetica", fontSize=8.6, leading=10.8)
+    petit = ParagraphStyle("EdlPetit", parent=texte, fontSize=7.6, leading=9.4)
+    cellule = ParagraphStyle("EdlCellule", parent=texte, fontSize=8.2, leading=9.6)
+    grille = [("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#9A9A9A")), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+              ("FONTNAME", (0, 0), (-1, -1), "Helvetica"), ("FONTSIZE", (0, 0), (-1, -1), 8.2), ("PADDING", (0, 0), (-1, -1), 3)]
+    entete = [("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#5F6B73")), ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+              ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold")]
+    largeur = A4[0] - 3 * cm
+
+    date_texte = donnees.date_etat.strftime("%d/%m/%Y") if donnees.date_etat else "...... / ...... / ............"
+    histoire = [
+        Paragraph("ÉTAT DES LIEUX", titre),
+        Paragraph("Établi contradictoirement entre les parties — annexé au contrat de location dont il ne peut être dissocié", sous_titre),
+    ]
+    type_table = Table([[f"[{'X' if not donnees.sortie else ' '}]  ENTRÉE", f"[{'X' if donnees.sortie else ' '}]  SORTIE", f"Date : {date_texte}",
+                         "Heure : ..... h ....."]], colWidths=[largeur * 0.2, largeur * 0.2, largeur * 0.35, largeur * 0.25])
+    type_table.setStyle(TableStyle(grille + [("FONTNAME", (0, 0), (1, 0), "Helvetica-Bold"), ("FONTSIZE", (0, 0), (-1, -1), 9.5)]))
+    histoire.append(type_table)
+    if donnees.sortie:
+        entree = donnees.date_entree.strftime("%d/%m/%Y") if donnees.date_entree else "...... / ...... / ............"
+        histoire.append(Spacer(1, 4))
+        histoire.append(_p(f"Date de l'état des lieux d'entrée : {entree}", texte))
+
+    histoire.append(Paragraph("Les parties", section))
+    locataires = "\n".join(donnees.locataires) or "...................................................."
+    nouvelle_adresse = ("\n\nNouvelle adresse du locataire :\n....................................................\n...................................................."
+                        if donnees.sortie else "")
+    parties = Table([
+        [_p("Bailleur", cellule), _p("Locataire(s)", cellule)],
+        [_p(f"{donnees.bailleur}\n{donnees.adresse_bailleur}".strip(), cellule), _p(locataires + nouvelle_adresse, cellule)],
+    ], colWidths=[largeur / 2, largeur / 2])
+    parties.setStyle(TableStyle(grille + entete + [("VALIGN", (0, 1), (-1, -1), "TOP")]))
+    histoire.append(parties)
+
+    histoire.append(Paragraph("Le logement", section))
+    logement = Table([
+        ["Adresse", _p(donnees.adresse_logement, cellule)],
+        ["Type", _p(" — ".join(part for part in (donnees.type_logement, f"{donnees.surface} m² environ" if donnees.surface else "",
+                                                  f"{donnees.pieces_principales} pièce(s) principale(s)" if donnees.pieces_principales else "") if part), cellule)],
+    ], colWidths=[largeur * 0.18, largeur * 0.82])
+    logement.setStyle(TableStyle(grille + [("BACKGROUND", (0, 0), (0, -1), colors.HexColor("#EEF0F1")), ("FONTNAME", (0, 0), (0, -1), "Helvetica-Bold")]))
+    histoire.append(logement)
+
+    histoire.append(Paragraph("Relevé des compteurs individuels", section))
+    lignes_compteurs = [["Compteur", "N° / emplacement", "Index (jour / HP)", "Index (nuit / HC)"]]
+    lignes_compteurs += [[nom, "", "", ""] for nom in donnees.compteurs]
+    compteurs = Table(lignes_compteurs, colWidths=[largeur * 0.28, largeur * 0.32, largeur * 0.2, largeur * 0.2], rowHeights=[None] + [0.75 * cm] * len(donnees.compteurs))
+    compteurs.setStyle(TableStyle(grille + entete))
+    histoire.append(compteurs)
+
+    histoire.append(Paragraph("Clés et moyens d'accès", section))
+    lignes_cles = [["Désignation", "Nombre remis" if not donnees.sortie else "Nombre restitué", "Observations"]]
+    cles = donnees.cles or [("Logement", ""), ("Boîte aux lettres", ""), ("Badge / bip / digicode", ""), ("Cave / garage / local", ""), ("Autres", "")]
+    lignes_cles += [[nom, nombre, ""] for nom, nombre in cles]
+    tableau_cles = Table(lignes_cles, colWidths=[largeur * 0.4, largeur * 0.2, largeur * 0.4], rowHeights=[None] + [0.65 * cm] * len(cles))
+    tableau_cles.setStyle(TableStyle(grille + entete + [("ALIGN", (1, 1), (1, -1), "CENTER")]))
+    histoire.append(tableau_cles)
+
+    histoire.append(Spacer(1, 6))
+    histoire.append(_p("Cotation : Très bon = neuf ou quasi neuf ; Bon = usure normale, propre ; Moyen = usure marquée, "
+                       "petits défauts ; Mauvais = dégradé, hors d'usage ou à remplacer. Indiquez en commentaire "
+                       "la nature, l'emplacement et l'étendue de tout défaut (taches, trous, rayures, fonctionnement…).", petit))
+
+    largeurs = [largeur * 0.27] + [largeur * 0.085] * 4 + [largeur * 0.39]
+    for piece in donnees.pieces:
+        elements = TYPES_PIECES.get(piece.type_piece, ELEMENTS_COMMUNS)
+        lignes = [[piece.nom] + ETATS + ["Commentaires"]]
+        lignes += [[_p(element, cellule), "", "", "", "", ""] for element in elements]
+        tableau = Table(lignes, colWidths=largeurs, rowHeights=[None] + [0.72 * cm] * len(elements), repeatRows=1)
+        tableau.setStyle(TableStyle(grille + entete + [
+            ("ALIGN", (1, 0), (4, -1), "CENTER"), ("FONTSIZE", (1, 0), (4, 0), 7.2),
+            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F6F7F8")]),
+        ]))
+        commentaire = Table([[_p("Commentaire global sur la pièce :", petit)]], colWidths=[largeur], rowHeights=[1.6 * cm])
+        commentaire.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), 0.4, colors.HexColor("#9A9A9A")), ("VALIGN", (0, 0), (-1, -1), "TOP")]))
+        histoire += [CondPageBreak(6 * cm), Spacer(1, 8), tableau, commentaire]
+
+    histoire.append(Paragraph("Observations complémentaires", section))
+    observations = Table([[""]], colWidths=[largeur], rowHeights=[3 * cm])
+    observations.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), 0.4, colors.HexColor("#9A9A9A"))]))
+    histoire += [observations, Spacer(1, 4), _p("Photographies annexées :  [ ] oui   [ ] non     Nombre de pages annexées : ........", texte)]
+
+    mentions = []
+    if donnees.sortie:
+        mentions.append("L'état des lieux de sortie est comparé à l'état des lieux d'entrée. Les dégradations imputables au locataire, "
+                        "au-delà de l'usure normale et de la vétusté, peuvent être retenues sur le dépôt de garantie sur justificatifs "
+                        "(devis, factures). Le dépôt est restitué dans un délai d'un mois si l'état des lieux de sortie est conforme "
+                        "à celui d'entrée, de deux mois dans le cas contraire, à compter de la remise des clés.")
+    else:
+        mentions.append("Le locataire peut demander au bailleur de compléter le présent état des lieux dans un délai de dix jours à "
+                        "compter de son établissement pour tout élément concernant l'état du logement, et durant le premier mois "
+                        "de la période de chauffe pour l'état des éléments de chauffage (article 3-2 de la loi n° 89-462 du 6 juillet 1989).")
+    mentions.append("Le présent état des lieux, établi contradictoirement et amiablement par les parties qui le reconnaissent exact, "
+                    "fait partie intégrante du contrat de location. Il est établi en autant d'exemplaires que de parties, "
+                    "chacune en conservant un.")
+    signatures = Table([
+        [_p("Le bailleur ou son mandataire\nMention « certifié exact », date et signature", cellule),
+         _p("Le(s) locataire(s)\nMention « certifié exact », date et signature", cellule)],
+        [_p(donnees.bailleur, cellule), _p("\n".join(donnees.locataires), cellule)],
+    ], colWidths=[largeur / 2, largeur / 2], rowHeights=[None, 3.2 * cm])
+    signatures.setStyle(TableStyle(grille + entete + [("VALIGN", (0, 1), (-1, -1), "TOP")]))
+    histoire.append(KeepTogether([Paragraph("Mentions et signatures", section)] + [_p(mention, petit) for mention in mentions]
+                                 + [Spacer(1, 6), signatures]))
+    document.build(histoire, canvasmaker=_PageNumerotee)
+    return buffer.getvalue()

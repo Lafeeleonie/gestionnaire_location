@@ -130,6 +130,52 @@ def _migrer_noms_anglophones(conn) -> None:
             conn.execute(text(f"ALTER TABLE `{table}` ADD COLUMN `{colonne}` {definition}"))
 
 
+COLONNES_CONTRAT = [
+    ("baux", "lieu_signature", "VARCHAR(120) NULL"),
+    ("baux", "mode_paiement", "VARCHAR(80) NULL"),
+    ("baux", "autres_preneurs", "TEXT NULL"),
+    ("baux", "travaux_depuis_dernier_bail", "TEXT NULL"),
+    ("baux", "garantie_type", "VARCHAR(80) NULL"),
+    ("baux", "garant", "VARCHAR(255) NULL"),
+    ("baux", "servitude_residence_principale", "BOOLEAN NOT NULL DEFAULT FALSE"),
+    ("baux", "loyer_precedent", "DECIMAL(10,2) NULL"),
+    ("baux", "date_loyer_precedent", "DATE NULL"),
+    ("documents_locatifs", "date_expiration", "DATE NULL"),
+    ("documents_locatifs", "notes", "VARCHAR(255) NULL"),
+]
+
+
+def _ajouter_colonnes(conn, colonnes_a_ajouter) -> None:
+    """Ajoute les colonnes manquantes (idempotent)."""
+    for table, colonne, definition in colonnes_a_ajouter:
+        colonnes = set(conn.execute(text("SELECT column_name FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name=:table"), {"table": table}).scalars())
+        if colonnes and colonne not in colonnes:
+            conn.execute(text(f"ALTER TABLE `{table}` ADD COLUMN `{colonne}` {definition}"))
+
+
+def _migrer_dpe_vers_documents_bien(conn) -> None:
+    """Reprend une seule fois les DPE déposés sur les fiches des biens dans les documents du logement."""
+    nom = "dpe_vers_documents_bien"
+    if conn.execute(text("SELECT COUNT(*) FROM migrations_appliquees WHERE nom=:nom"), {"nom": nom}).scalar():
+        return
+    racine = Path(__file__).resolve().parents[1]
+    anciens = conn.execute(text(
+        "SELECT bien_id, nom_fichier, chemin_fichier, contenu, mime_type, date_expiration, depose_le FROM diagnostics_logement WHERE type_diagnostic='DPE'"
+    )).mappings().all()
+    for ancien in anciens:
+        chemin = ancien["chemin_fichier"] or f"data/diagnostics/bien_{ancien['bien_id']}_dpe_{re.sub(r'[^a-zA-Z0-9._-]', '_', ancien['nom_fichier'])}"
+        fichier = racine / chemin
+        if not fichier.is_file():
+            fichier.parent.mkdir(parents=True, exist_ok=True)
+            fichier.write_bytes(ancien["contenu"])
+        conn.execute(text(
+            """INSERT INTO documents_bien (bien_id,type_document,nom_fichier,chemin_fichier,mime_type,taille_octets,date_expiration,notes,cree_le)
+               VALUES (:bien_id,'DPE',:nom,:chemin,:mime,:taille,:expiration,'Repris de la fiche du bien',:cree_le)"""
+        ), {"bien_id": ancien["bien_id"], "nom": ancien["nom_fichier"], "chemin": chemin, "mime": ancien["mime_type"],
+            "taille": len(ancien["contenu"] or b""), "expiration": ancien["date_expiration"], "cree_le": ancien["depose_le"]})
+    conn.execute(text("INSERT INTO migrations_appliquees (nom) VALUES (:nom)"), {"nom": nom})
+
+
 def _migrer_caf_vers_previsions(conn) -> None:
     """Reprend une seule fois le montant CAF des fiches locataires dans l'historique par bail.
 
@@ -352,11 +398,22 @@ def initialise_database() -> None:
             UNIQUE KEY uq_diagnostic_bien (bien_id,type_diagnostic),
             CONSTRAINT fk_diagnostic_bien FOREIGN KEY (bien_id) REFERENCES biens(id)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+        """CREATE TABLE IF NOT EXISTS documents_bien (
+            id INT AUTO_INCREMENT PRIMARY KEY, bien_id INT NULL,
+            type_document VARCHAR(80) NOT NULL, nom_fichier VARCHAR(255) NOT NULL,
+            chemin_fichier VARCHAR(500) NOT NULL, mime_type VARCHAR(120), taille_octets INT,
+            date_realisation DATE NULL, date_expiration DATE NULL, notes VARCHAR(255) NULL,
+            cree_le TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            KEY idx_documents_bien (bien_id, type_document),
+            CONSTRAINT fk_document_bien FOREIGN KEY (bien_id) REFERENCES biens(id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
     ]
     with get_engine().begin() as conn:
         _migrer_noms_anglophones(conn)
         for statement in statements:
             conn.execute(text(statement))
+        _ajouter_colonnes(conn, COLONNES_CONTRAT)
+        _migrer_dpe_vers_documents_bien(conn)
         _migrer_caf_vers_previsions(conn)
         _migrer_ventilation_echeances(conn)
         conn.execute(text("""INSERT IGNORE INTO indices_irl (zone_irl,annee,trimestre,valeur,date_publication,source) VALUES
@@ -365,7 +422,10 @@ def initialise_database() -> None:
             ('Métropole',2025,1,145.47,'2025-04-15','INSEE'), ('Métropole',2025,2,146.68,'2025-07-11','INSEE'),
             ('Métropole',2025,3,145.77,'2025-10-15','INSEE'), ('Métropole',2025,4,145.78,'2026-01-15','INSEE'),
             ('Métropole',2026,1,146.60,'2026-04-15','INSEE'), ('Corse',2026,1,142.38,'2026-04-15','INSEE'),
-            ('Outre-mer',2026,1,143.78,'2026-04-15','INSEE')"""))
+            ('Outre-mer',2026,1,143.78,'2026-04-15','INSEE'),
+            ('Métropole',2026,2,148.37,'2026-07-12','INSEE'), ('Métropole',2026,3,148.06,'2026-10-16','INSEE'),
+            ('Corse',2025,3,141.58,'2025-10-16','INSEE'), ('Corse',2026,3,143.80,'2026-10-16','INSEE'),
+            ('Outre-mer',2025,3,142.97,'2025-10-16','INSEE'), ('Outre-mer',2026,3,145.21,'2026-10-16','INSEE')"""))
 
 
 def query(sql: str, params: dict | None = None) -> pd.DataFrame:
@@ -804,15 +864,15 @@ def ecritures_compte_bail(bail_id: int) -> pd.DataFrame:
     )
 
 
-def active_leases() -> pd.DataFrame:
-    return query(
-        """SELECT l.id, l.locataire_id, l.date_debut AS start_date, l.date_signature, l.date_fin AS end_date,
+_SELECT_BAIL = """SELECT l.id, l.locataire_id, l.bien_id, l.actif AS active, l.date_debut AS start_date, l.date_signature, l.date_fin AS end_date,
                   l.loyer_mensuel AS monthly_rent, l.charges_mensuelles AS monthly_charges,
                   l.mode_charges, l.jour_paiement AS payment_day, l.periodicite_paiement, l.terme_paiement,
                   l.depot_garantie AS deposit, l.premiere_echeance, l.periode_premiere_echeance, l.conditions_particulieres,
                   l.zone_tendue, l.encadrement_loyer, l.loyer_reference, l.loyer_reference_majore, l.complement_loyer, l.justification_complement, l.clause_revision_loyer,
                   l.date_revision_loyer, l.date_dernier_renouvellement, l.zone_irl, l.indice_irl_reference,
-                  l.periode_irl_reference, p.dpe, p.type_bien AS property_type,
+                  l.periode_irl_reference, l.lieu_signature, l.mode_paiement, l.autres_preneurs, l.travaux_depuis_dernier_bail,
+                  l.garantie_type, l.garant, l.servitude_residence_principale, l.loyer_precedent, l.date_loyer_precedent,
+                  l.reference_caf, l.notes, p.dpe, p.type_bien AS property_type,
                   p.nom AS property_name, p.adresse AS address, p.etage AS floor, p.code_postal AS postal_code,
                   p.ville AS city, p.numero_voie, p.voie, p.complement_adresse, p.batiment, p.escalier, p.porte_lot,
                   p.surface, p.nombre_pieces AS rooms, p.identifiant_fiscal, p.type_habitat,
@@ -821,9 +881,47 @@ def active_leases() -> pd.DataFrame:
                   t.prenom AS first_name, t.nom AS last_name, t.email, t.telephone AS phone,
                   """ + _sql_caf_prevue("l", ":month") + """ AS caf_monthly_amount,
                   (l.loyer_mensuel + l.charges_mensuelles) AS due_amount
-           FROM baux l JOIN biens p ON p.id=l.bien_id JOIN locataires t ON t.id=l.locataire_id
-           WHERE l.actif=TRUE ORDER BY p.nom, t.nom""",
-        {"month": first_day(date.today())},
+           FROM baux l JOIN biens p ON p.id=l.bien_id JOIN locataires t ON t.id=l.locataire_id"""
+
+
+def active_leases() -> pd.DataFrame:
+    return query(_SELECT_BAIL + " WHERE l.actif=TRUE ORDER BY p.nom, t.nom", {"month": first_day(date.today())})
+
+
+def tous_les_baux() -> pd.DataFrame:
+    """Tous les baux (actifs d'abord) avec les données nécessaires aux documents."""
+    return query(_SELECT_BAIL + " ORDER BY l.actif DESC, p.nom, l.date_debut DESC", {"month": first_day(date.today())})
+
+
+def loyer_du_precedent_locataire(bien_id: int, bail_id: int, signature: date) -> dict | None:
+    """Dernier loyer du locataire précédent s'il est parti moins de 18 mois avant la signature."""
+    data = query(
+        """SELECT b.loyer_mensuel AS loyer, b.date_fin,
+                  (SELECT MAX(p.date_paiement) FROM paiements p WHERE p.bail_id=b.id AND p.montant > 0) AS dernier_versement
+           FROM baux b WHERE b.bien_id=:bien_id AND b.id<>:bail_id AND b.date_fin IS NOT NULL AND b.date_fin <= :signature
+           ORDER BY b.date_fin DESC LIMIT 1""", {"bien_id": bien_id, "bail_id": bail_id, "signature": signature})
+    if data.empty:
+        return None
+    row = data.iloc[0]
+    fin = row.date_fin if isinstance(row.date_fin, date) else pd.Timestamp(row.date_fin).date()
+    if (signature - fin).days > 548:  # dix-huit mois
+        return None
+    versement = row.dernier_versement
+    return {"loyer": float(row.loyer), "date": None if versement is None or pd.isna(versement) else pd.Timestamp(versement).date(), "fin": fin}
+
+
+def modifier_contrat_bail(bail_id: int, details: dict) -> None:
+    """Enregistre les clauses et mentions du contrat (sans toucher aux montants comptabilisés)."""
+    execute(
+        """UPDATE baux SET date_signature=:date_signature, lieu_signature=:lieu_signature, mode_paiement=:mode_paiement,
+                  autres_preneurs=:autres_preneurs, travaux_depuis_dernier_bail=:travaux, garantie_type=:garantie_type,
+                  garant=:garant, servitude_residence_principale=:servitude, zone_tendue=:zone_tendue,
+                  loyer_precedent=:loyer_precedent, date_loyer_precedent=:date_loyer_precedent,
+                  conditions_particulieres=:conditions_particulieres, terme_paiement=:terme_paiement,
+                  date_revision_loyer=:date_revision_loyer, indice_irl_reference=:indice_irl_reference,
+                  periode_irl_reference=:periode_irl_reference, clause_revision_loyer=TRUE
+           WHERE id=:id""",
+        {**details, "id": int(bail_id)},
     )
 
 
@@ -1028,15 +1126,11 @@ def indices_irl() -> pd.DataFrame:
     return query("SELECT id, zone_irl, annee, trimestre, valeur, date_publication, source FROM indices_irl ORDER BY zone_irl, annee DESC, trimestre DESC")
 
 
-def dernier_indice_irl(zone_irl: str) -> dict | None:
-    data = query("SELECT annee, trimestre, valeur, date_publication FROM indices_irl WHERE zone_irl=:zone ORDER BY annee DESC, trimestre DESC LIMIT 1", {"zone": zone_irl})
-    return None if data.empty else data.iloc[0].to_dict()
-
-
 def historique_revisions_loyer() -> pd.DataFrame:
     return query(
-        """SELECT r.*, b.loyer_mensuel AS loyer_actuel, b.date_debut AS start_date,
-                  b.clause_revision_loyer, b.date_revision_loyer, b.zone_irl,
+        """SELECT r.*, b.loyer_mensuel AS loyer_actuel, b.date_debut AS start_date, b.locataire_id,
+                  b.clause_revision_loyer, b.date_revision_loyer, b.zone_irl, b.charges_mensuelles AS monthly_charges,
+                  b.autres_preneurs, p.code_postal AS postal_code, p.ville AS city,
                   p.nom AS property_name, p.adresse AS address, p.type_bien AS property_type, p.dpe,
                   t.prenom AS first_name, t.nom AS last_name
            FROM revisions_loyer r JOIN baux b ON b.id=r.bail_id
@@ -1045,8 +1139,8 @@ def historique_revisions_loyer() -> pd.DataFrame:
     )
 
 
-def enregistrer_revision_loyer(details: dict) -> None:
-    execute(
+def enregistrer_revision_loyer(details: dict) -> int:
+    return execute_insert_id(
         """INSERT INTO revisions_loyer (bail_id,date_revision,date_effet,indice_ancien,indice_nouveau,
            periode_indice_ancien,periode_indice_nouveau,loyer_avant,loyer_apres,variation,statut,notes)
            VALUES (:bail_id,:date_revision,:date_effet,:indice_ancien,:indice_nouveau,
@@ -1059,8 +1153,12 @@ def marquer_lettre_preparee(revision_id: int) -> None:
     execute("UPDATE revisions_loyer SET statut='Lettre préparée', lettre_generee_le=CURRENT_TIMESTAMP WHERE id=:id AND statut='Brouillon'", {"id": revision_id})
 
 
-def appliquer_revision_loyer(revision_id: int, today: date | None = None) -> None:
-    """Met à jour le loyer et l'IRL de référence du bail, à partir de la date d'effet."""
+def appliquer_revision_loyer(revision_id: int, today: date | None = None) -> int:
+    """Met à jour le loyer et l'IRL de référence du bail à partir de la date d'effet.
+
+    Les loyers déjà appelés pour les mois commençant à la date d'effet ou après
+    (révision appliquée en retard) sont recalculés. Retourne leur nombre.
+    """
     today = today or date.today()
     with get_engine().begin() as conn:
         revision = conn.execute(text(
@@ -1077,6 +1175,26 @@ def appliquer_revision_loyer(revision_id: int, today: date | None = None) -> Non
         ), {"loyer": revision["loyer_apres"], "indice": revision["indice_nouveau"],
             "periode": revision["periode_indice_nouveau"], "bail_id": revision["bail_id"]})
         conn.execute(text("UPDATE revisions_loyer SET statut='Appliquée' WHERE id=:id"), {"id": revision_id})
+        effet = revision["date_effet"]
+        premier_mois = first_day(effet) if effet.day == 1 else _next_month(effet)
+        bail = conn.execute(text("SELECT date_debut, date_fin, charges_mensuelles, premiere_echeance FROM baux WHERE id=:id"),
+                            {"id": revision["bail_id"]}).mappings().first()
+        echeances = conn.execute(text(
+            """SELECT id, mois_concerne, montant_charges FROM echeances_locatives
+               WHERE bail_id=:id AND type_echeance='Loyer' AND mois_concerne >= :mois"""
+        ), {"id": revision["bail_id"], "mois": premier_mois}).mappings().all()
+        for echeance in echeances:
+            mois = echeance["mois_concerne"]
+            if bail["date_fin"] is not None and mois == first_day(bail["date_fin"]):
+                total, loyer, charges = calculer_echeance(mois, bail["date_debut"], bail["date_fin"], revision["loyer_apres"],
+                                                          bail["charges_mensuelles"], bail["premiere_echeance"])
+            else:
+                loyer = round(float(revision["loyer_apres"]), 2)
+                charges = round(float(echeance["montant_charges"] or 0), 2)
+                total = round(loyer + charges, 2)
+            conn.execute(text("UPDATE echeances_locatives SET montant=:total, montant_loyer=:loyer, montant_charges=:charges WHERE id=:id"),
+                         {"id": echeance["id"], "total": total, "loyer": loyer, "charges": charges})
+    return len(echeances)
 
 
 def abandonner_revision_loyer(revision_id: int) -> None:
@@ -1105,16 +1223,116 @@ def archiver_bail_final(bail_id: int, version_juridique: str, mode: str, hash_co
 
 
 def enregistrer_document_locatif(bail_id: int, locataire_id: int, type_document: str,
-                                 nom_fichier: str, chemin_fichier: str, mime_type: str, taille_octets: int) -> None:
+                                 nom_fichier: str, chemin_fichier: str, mime_type: str, taille_octets: int,
+                                 date_expiration: date | None = None, notes: str | None = None) -> None:
     """Mémorise le classement d'un document locatif conservé sur le disque local."""
     execute(
-        """INSERT INTO documents_locatifs (bail_id,locataire_id,type_document,nom_fichier,chemin_fichier,mime_type,taille_octets)
-           VALUES (:bail_id,:locataire_id,:type_document,:nom_fichier,:chemin_fichier,:mime_type,:taille_octets)
-           ON DUPLICATE KEY UPDATE chemin_fichier=VALUES(chemin_fichier),mime_type=VALUES(mime_type),taille_octets=VALUES(taille_octets)""",
+        """INSERT INTO documents_locatifs (bail_id,locataire_id,type_document,nom_fichier,chemin_fichier,mime_type,taille_octets,date_expiration,notes)
+           VALUES (:bail_id,:locataire_id,:type_document,:nom_fichier,:chemin_fichier,:mime_type,:taille_octets,:date_expiration,:notes)
+           ON DUPLICATE KEY UPDATE chemin_fichier=VALUES(chemin_fichier),mime_type=VALUES(mime_type),taille_octets=VALUES(taille_octets),
+           date_expiration=VALUES(date_expiration),notes=VALUES(notes),cree_le=CURRENT_TIMESTAMP""",
         {"bail_id": bail_id, "locataire_id": locataire_id, "type_document": type_document,
          "nom_fichier": nom_fichier, "chemin_fichier": chemin_fichier, "mime_type": mime_type,
-         "taille_octets": taille_octets},
+         "taille_octets": taille_octets, "date_expiration": date_expiration, "notes": notes},
     )
+
+
+def documents_du_bail(bail_id: int) -> pd.DataFrame:
+    return query(
+        """SELECT id, type_document, nom_fichier, chemin_fichier, mime_type, taille_octets, date_expiration, notes, cree_le
+           FROM documents_locatifs WHERE bail_id=:id ORDER BY cree_le DESC, id DESC""", {"id": int(bail_id)})
+
+
+def supprimer_document_locatif(document_id: int) -> str | None:
+    """Supprime la référence d'un document du bail et renvoie le chemin du fichier à effacer."""
+    chemin = scalar("SELECT chemin_fichier FROM documents_locatifs WHERE id=:id", {"id": int(document_id)})
+    execute("DELETE FROM documents_locatifs WHERE id=:id", {"id": int(document_id)})
+    return chemin
+
+
+def enregistrer_document_bien(bien_id: int | None, type_document: str, nom_fichier: str, chemin_fichier: str,
+                              mime_type: str, taille_octets: int, date_realisation: date | None,
+                              date_expiration: date | None, notes: str | None = None) -> int:
+    """Ajoute un document au logement (ou commun à tous les logements si ``bien_id`` est None)."""
+    return execute_insert_id(
+        """INSERT INTO documents_bien (bien_id,type_document,nom_fichier,chemin_fichier,mime_type,taille_octets,date_realisation,date_expiration,notes)
+           VALUES (:bien_id,:type_document,:nom_fichier,:chemin_fichier,:mime_type,:taille_octets,:date_realisation,:date_expiration,:notes)""",
+        {"bien_id": bien_id, "type_document": type_document, "nom_fichier": nom_fichier, "chemin_fichier": chemin_fichier,
+         "mime_type": mime_type, "taille_octets": taille_octets, "date_realisation": date_realisation,
+         "date_expiration": date_expiration, "notes": notes},
+    )
+
+
+def documents_bien(bien_id: int | None, inclure_communs: bool = True) -> pd.DataFrame:
+    """Documents d'un logement, et ceux communs à tous les logements (notice d'information…)."""
+    if bien_id is None:
+        condition, params = "bien_id IS NULL", {}
+    else:
+        condition = "(bien_id=:bien_id OR bien_id IS NULL)" if inclure_communs else "bien_id=:bien_id"
+        params = {"bien_id": int(bien_id)}
+    return query(
+        f"""SELECT id, bien_id, type_document, nom_fichier, chemin_fichier, mime_type, taille_octets,
+                   date_realisation, date_expiration, notes, cree_le
+            FROM documents_bien WHERE {condition} ORDER BY type_document, cree_le DESC, id DESC""", params)
+
+
+def documents_bien_actuels() -> pd.DataFrame:
+    """Dernier document de chaque type pour chaque logement actif (pour les rappels d'expiration)."""
+    return query(
+        """SELECT d.id, d.bien_id, b.nom AS property_name, d.type_document, d.nom_fichier, d.date_expiration
+           FROM documents_bien d JOIN biens b ON b.id=d.bien_id
+           WHERE b.actif=TRUE AND d.id = (SELECT d2.id FROM documents_bien d2 WHERE d2.bien_id=d.bien_id
+                                          AND d2.type_document=d.type_document ORDER BY d2.cree_le DESC, d2.id DESC LIMIT 1)""")
+
+
+def assurances_des_baux_actifs() -> pd.DataFrame:
+    """Dernière attestation d'assurance de chaque bail actif (NULL si aucune)."""
+    return query(
+        """SELECT b.id, p.nom AS property_name, t.prenom AS first_name, t.nom AS last_name,
+                  (SELECT d.date_expiration FROM documents_locatifs d WHERE d.bail_id=b.id AND d.type_document=:type
+                   ORDER BY d.cree_le DESC, d.id DESC LIMIT 1) AS date_expiration,
+                  (SELECT COUNT(*) FROM documents_locatifs d WHERE d.bail_id=b.id AND d.type_document=:type) AS nombre
+           FROM baux b JOIN biens p ON p.id=b.bien_id JOIN locataires t ON t.id=b.locataire_id
+           WHERE b.actif=TRUE""", {"type": "Attestation d'assurance"})
+
+
+def supprimer_document_bien(document_id: int) -> str | None:
+    chemin = scalar("SELECT chemin_fichier FROM documents_bien WHERE id=:id", {"id": int(document_id)})
+    execute("DELETE FROM documents_bien WHERE id=:id", {"id": int(document_id)})
+    return chemin
+
+
+def choix_annexes_bail(bail_id: int) -> dict[str, str]:
+    """Réglages manuels des annexes : « non applicable » ou « présente » (remise sur papier)."""
+    data = annexes_du_bail(bail_id)
+    return {row.type_annexe: row.statut for _, row in data.iterrows() if row.statut in ("non applicable", "présente")}
+
+
+def importer_indices_irl(zone: str, indices: list[dict], source: str = "INSEE (BDM)") -> int:
+    """Ajoute ou met à jour des indices IRL. Retourne le nombre d'indices nouveaux."""
+    nouveaux = 0
+    with get_engine().begin() as conn:
+        for indice in indices:
+            existe = conn.execute(text("SELECT valeur FROM indices_irl WHERE zone_irl=:zone AND annee=:annee AND trimestre=:trimestre"),
+                                  {"zone": zone, "annee": indice["annee"], "trimestre": indice["trimestre"]}).first()
+            nouveaux += existe is None
+            conn.execute(text(
+                """INSERT INTO indices_irl (zone_irl,annee,trimestre,valeur,date_publication,source)
+                   VALUES (:zone,:annee,:trimestre,:valeur,:publication,:source)
+                   ON DUPLICATE KEY UPDATE valeur=VALUES(valeur),
+                   date_publication=COALESCE(VALUES(date_publication),date_publication),source=VALUES(source)"""
+            ), {"zone": zone, "annee": indice["annee"], "trimestre": indice["trimestre"], "valeur": indice["valeur"],
+                "publication": indice.get("date_publication"), "source": source})
+    return nouveaux
+
+
+def indice_irl_publie_au(zone_irl: str, jour: date) -> dict | None:
+    """Dernier IRL publié à une date (référence d'un nouveau bail)."""
+    data = query(
+        """SELECT annee, trimestre, valeur, date_publication FROM indices_irl
+           WHERE zone_irl=:zone AND (date_publication IS NULL OR date_publication <= :jour)
+           ORDER BY annee DESC, trimestre DESC LIMIT 1""", {"zone": zone_irl, "jour": jour})
+    return None if data.empty else data.iloc[0].to_dict()
 
 
 def enregistrer_document_locataire(locataire_id: int, type_document: str, nom_fichier: str,
@@ -1155,21 +1373,3 @@ def enregistrer_releve_bancaire(empreinte: str, nom_fichier: str, chemin_fichier
 
 def releves_bancaires_enregistres() -> pd.DataFrame:
     return query("SELECT id,nom_fichier,chemin_fichier,date_debut,date_fin,nombre_operations,total_credits,colonnes,cree_le FROM releves_bancaires ORDER BY cree_le DESC, id DESC")
-
-
-def sauvegarder_diagnostic_dpe(bien_id: int, nom_fichier: str, contenu: bytes, mime_type: str, date_expiration=None) -> None:
-    dossier = Path(__file__).resolve().parents[1] / "data" / "diagnostics"
-    dossier.mkdir(parents=True, exist_ok=True)
-    nom_securise = re.sub(r"[^a-zA-Z0-9._-]", "_", nom_fichier)
-    chemin = dossier / f"bien_{bien_id}_dpe_{nom_securise}"
-    chemin.write_bytes(contenu)
-    execute(
-        """INSERT INTO diagnostics_logement (bien_id,type_diagnostic,nom_fichier,chemin_fichier,contenu,mime_type,date_expiration)
-           VALUES (:bien_id,'DPE',:nom,:chemin,:contenu,:mime,:expiration)
-           ON DUPLICATE KEY UPDATE nom_fichier=VALUES(nom_fichier),chemin_fichier=VALUES(chemin_fichier),contenu=VALUES(contenu),mime_type=VALUES(mime_type),date_expiration=VALUES(date_expiration),depose_le=CURRENT_TIMESTAMP""",
-        {"bien_id": bien_id, "nom": nom_fichier, "chemin": str(chemin.relative_to(Path(__file__).resolve().parents[1])), "contenu": contenu, "mime": mime_type, "expiration": date_expiration},
-    )
-
-
-def diagnostic_dpe(bien_id: int) -> pd.DataFrame:
-    return query("SELECT nom_fichier,chemin_fichier,mime_type,date_expiration,contenu FROM diagnostics_logement WHERE bien_id=:bien_id AND type_diagnostic='DPE'", {"bien_id": bien_id})

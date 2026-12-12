@@ -13,22 +13,30 @@ import pandas as pd
 import streamlit as st
 
 from metier.database import (
-    active_leases, ajuster_allocations_caf, allocations_caf_mensuelles, comptes_locatifs, creer_echeances_locatives, diagnostic_dpe, ecritures_compte_bail, execute, execute_insert_id, first_day, historique_baux, initialise_database, leases_for_month, transaction_deja_importee,
+    active_leases, ajuster_allocations_caf, allocations_caf_mensuelles, comptes_locatifs, creer_echeances_locatives, ecritures_compte_bail, execute, execute_insert_id, first_day, historique_baux, initialise_database, leases_for_month, transaction_deja_importee,
     baux_caf, enregistrer_prevision_caf, enregistrer_reglements, previsions_caf, supprimer_prevision_caf, versements_caf_annee,
     abandonner_revision_loyer, ajouter_ecriture_manuelle, depots_a_restituer, ecritures_manuelles, modifier_bail, modifier_reglement,
     reglements_du_bail, restituer_depot, supprimer_ecriture_manuelle, supprimer_reglement,
     appliquer_revision_loyer, enregistrer_revision_loyer, historique_revisions_loyer, indices_irl,
-    annexes_du_bail, archiver_bail_final, dernier_indice_irl, marquer_lettre_preparee, organisation, property_options, query, sauvegarder_annexe_bail, sauvegarder_diagnostic_dpe, sauvegarder_organisation, scalar, terminer_bail, tenant_options, enregistrer_document_locataire, enregistrer_document_locatif, documents_du_locataire, enregistrer_releve_bancaire, releves_bancaires_enregistres,
+    assurances_des_baux_actifs, choix_annexes_bail, documents_bien, documents_bien_actuels, documents_du_bail, enregistrer_document_bien,
+    importer_indices_irl, indice_irl_publie_au, loyer_du_precedent_locataire, modifier_contrat_bail, supprimer_document_bien,
+    supprimer_document_locatif, tous_les_baux,
+    archiver_bail_final, marquer_lettre_preparee, organisation, property_options, query, sauvegarder_annexe_bail, sauvegarder_organisation, scalar, terminer_bail, tenant_options, enregistrer_document_locataire, enregistrer_document_locatif, documents_du_locataire, enregistrer_releve_bancaire, releves_bancaires_enregistres,
 )
-from metier.bail import AnnexData, calculer_premiere_echeance_prorata, generate_lease_document
-from metier.alertes import alertes_caf, alertes_depots, alertes_fins_de_bail, alertes_impayes, alertes_revisions
+from metier.bail import GARANTIES, MODES_PAIEMENT, AnnexData, build_lease_data, calculer_premiere_echeance_prorata, format_address, generate_lease_document
+from metier.alertes import alertes_caf, alertes_depots, alertes_documents, alertes_fins_de_bail, alertes_impayes, alertes_revisions
 from metier.authentification import NOM_COOKIE_SESSION, LimiteurTentatives, creer_jeton_souvenir, jeton_session_valide
-from metier.documents import sauvegarder_document_locatif, sauvegarder_releve_bancaire
+from metier.diagnostics import (AIDE_VALIDITE, ASSURANCE, DPE, TYPES_DOCUMENTS_BAIL, TYPES_DOCUMENTS_BIEN, TYPES_DOCUMENTS_COMMUNS,
+                                annexes_attendues, date_expiration_document, statut_annexes, statut_validite)
+from metier.documents import (assembler_pdf, chemin_document, chemin_relatif, effacer_document, lire_document, sauvegarder_document_bien,
+                              sauvegarder_document_locatif, sauvegarder_releve_bancaire)
+from metier.etat_des_lieux import TYPES_PIECES, DonneesEtatDesLieux, Piece, compteurs_par_defaut, generer_etat_des_lieux, pieces_par_defaut
+from metier.irl_insee import SERIES_IRL, telecharger_indices
 from metier.quittances import make_receipt, make_revision_letter
 from metier.caf import bail_caf_individuel, mois_concerne_par_defaut, mois_precedent, mois_proposables, mois_suivant, repartition_caf_collective, suivi_caf_annuel
 from metier.rapprochement import est_virement_caf, identifiant_transaction, lire_dates, lire_operations_positives, normalise, proposition_bail
 from metier.releves_bancaires import lire_releve_csv
-from metier.revision_loyer import ZONES_IRL, calculer_loyer_revise, derniere_date_anniversaire, en_date, periode_suivante, verifier_revision
+from metier.revision_loyer import ZONES_IRL, calculer_loyer_revise, en_date, situation_revision, verifier_revision
 from metier.suivi import enrichir_suivi_mensuel, preparer_grand_livre
 
 st.set_page_config(page_title="Gestion Location", page_icon="🏠", layout="wide")
@@ -144,12 +152,27 @@ def nombre_ou_zero(value) -> float:
 
 def classer_document_locatif(bail_id: int, locataire_id: int, prenom: str, nom: str,
                              categorie: str, nom_fichier: str, contenu: bytes,
-                             mime_type: str = "application/pdf") -> str:
+                             mime_type: str = "application/pdf", date_expiration: date | None = None,
+                             notes: str | None = None) -> str:
     """Classe un document par locataire et en conserve la référence en base."""
     chemin = sauvegarder_document_locatif(locataire_id, prenom, nom, categorie, nom_fichier, contenu)
-    relatif = str(chemin.relative_to(Path(__file__).resolve().parent))
-    enregistrer_document_locatif(bail_id, locataire_id, categorie, nom_fichier, relatif, mime_type, len(contenu))
+    relatif = chemin_relatif(chemin)
+    enregistrer_document_locatif(bail_id, locataire_id, categorie, nom_fichier, relatif, mime_type, len(contenu), date_expiration, notes)
     return relatif
+
+
+def classer_document_bien(bien_id: int | None, nom_bien: str, type_document: str, fichier, date_realisation: date | None,
+                          date_expiration: date | None, notes: str = "") -> None:
+    """Enregistre un document de logement (DPE, diagnostics…) ou commun à tous les logements."""
+    contenu = fichier.getvalue()
+    chemin = sauvegarder_document_bien(bien_id, nom_bien, type_document, fichier.name, contenu,
+                                       date_realisation.isoformat() if date_realisation else "")
+    enregistrer_document_bien(bien_id, type_document, fichier.name, chemin_relatif(chemin), fichier.type or "application/octet-stream",
+                              len(contenu), date_realisation, date_expiration, notes or None)
+
+
+def nom_fichier_sur(texte: str) -> str:
+    return re.sub(r"[^a-zA-Z0-9_-]", "_", str(texte)).strip("_") or "document"
 
 
 def classer_document_locataire(locataire_id: int, prenom: str, nom: str, categorie: str,
@@ -257,6 +280,7 @@ def afficher_points_attention() -> None:
     alerts += alertes_impayes(comptes_locatifs())
     alerts += alertes_caf(allocations_caf_mensuelles(previous_month), previous_month, today)
     alerts += alertes_depots(depots_a_restituer(), today)
+    alerts += alertes_documents(documents_bien_actuels(), assurances_des_baux_actifs(), today)
     if not alerts:
         st.success("Aucun point d'attention.")
         return
@@ -463,7 +487,10 @@ def dashboard() -> None:
 def properties() -> None:
     st.header("Appartements, meublés et garages")
     existing = property_options()
-    history_tab, create_tab, edit_tab = st.tabs(["Parc et historique", "Créer", "Modifier"])
+    history_tab, documents_tab, create_tab, edit_tab = st.tabs(["Parc et historique", "Documents du logement", "Créer", "Modifier"])
+
+    with documents_tab:
+        documents_logement(existing)
 
     with history_tab:
         if existing.empty:
@@ -539,7 +566,8 @@ def properties() -> None:
             energy_max = e2.number_input("Dépenses énergie max. (€)", min_value=0.0, step=10.0)
             energy_year = e3.number_input("Année de référence énergie", min_value=1900, max_value=2100, value=date.today().year)
             dpe_document = st.file_uploader("Fichier DPE (PDF)", type=["pdf"], key="new_property_dpe")
-            dpe_expiration = st.date_input("Expiration du DPE (facultative)", value=None, key="new_property_dpe_expiry")
+            dpe_date = st.date_input("Date de réalisation du DPE", value=None, key="new_property_dpe_date", format="DD/MM/YYYY",
+                                     help="La validité est calculée automatiquement. Les autres diagnostics se déposent dans « Documents du logement ».")
             if st.form_submit_button("Créer le bien", type="primary"):
                 adresse_libre = address.strip()
                 adresse_complete = adresse_libre or " ".join(
@@ -561,7 +589,7 @@ def properties() -> None:
                          "energy_min": energy_min or None, "energy_max": energy_max or None, "energy_year": energy_year},
                     )
                     if dpe_document is not None:
-                        sauvegarder_diagnostic_dpe(new_property_id, dpe_document.name, dpe_document.getvalue(), dpe_document.type or "application/pdf", dpe_expiration)
+                        classer_document_bien(new_property_id, name, DPE, dpe_document, dpe_date, date_expiration_document(DPE, dpe_date))
                     st.success("Bien créé.")
                     st.rerun()
 
@@ -632,8 +660,6 @@ def properties() -> None:
                             energy_min = e1.number_input("Dépenses énergie min. (€)", min_value=0.0, value=nombre_ou_zero(row["depenses_energie_min"]), step=10.0)
                             energy_max = e2.number_input("Dépenses énergie max. (€)", min_value=0.0, value=nombre_ou_zero(row["depenses_energie_max"]), step=10.0)
                             energy_year = e3.number_input("Année de référence énergie", min_value=1900, max_value=2100, value=int(nombre_ou_zero(row["annee_reference_energie"]) or date.today().year))
-                            dpe_document = st.file_uploader("Remplacer le fichier DPE (PDF)", type=["pdf"], key=f"property_dpe_{target}")
-                            dpe_expiration = st.date_input("Expiration du DPE (facultative)", value=None, key=f"property_dpe_expiry_{target}")
                             active = st.checkbox("Bien actif", value=bool(row["active"]))
                             if st.form_submit_button("Enregistrer les modifications"):
                                 adresse_libre = address.strip()
@@ -658,16 +684,80 @@ def properties() -> None:
                                      "street_number": street_number, "street_name": street_name, "address_complement": address_complement, "building": building, "staircase": staircase, "door": door,
                                      "energy_min": energy_min or None, "energy_max": energy_max or None, "energy_year": energy_year},
                                 )
-                                if dpe_document is not None:
-                                    sauvegarder_diagnostic_dpe(int(target), dpe_document.name, dpe_document.getvalue(), dpe_document.type or "application/pdf", dpe_expiration)
                                 st.success("Bien mis à jour.")
                                 st.rerun()
 
-                        dpe_enregistre = diagnostic_dpe(int(target))
-                        if not dpe_enregistre.empty:
-                            dpe_row = dpe_enregistre.iloc[0]
-                            st.caption(f"DPE enregistré : {dpe_row['nom_fichier']} — stockage : {dpe_row['chemin_fichier']}")
-                            st.download_button("Télécharger le DPE enregistré", data=dpe_row["contenu"], file_name=dpe_row["nom_fichier"], mime=dpe_row["mime_type"] or "application/pdf")
+                        st.caption("Le DPE et les autres diagnostics se déposent dans l'onglet « Documents du logement ».")
+
+
+def documents_logement(existing: pd.DataFrame) -> None:
+    """Diagnostics et documents déposés une fois par logement, réutilisés à chaque bail tant qu'ils sont valides."""
+    st.caption("Déposez ici le DPE, le CREP, les états électricité/gaz, l'ERP… une seule fois par logement. "
+               "Ils sont repris automatiquement dans les annexes de chaque bail tant qu'ils sont valides. "
+               "La notice d'information et la grille de vétusté se déposent une fois pour tous les logements.")
+    options = {0: "Documents communs à tous les logements"}
+    options.update({int(row.id): f"{row['name']}" for _, row in existing.iterrows()})
+    choice = st.selectbox("Logement", list(options), format_func=options.get, index=1 if len(options) > 1 else 0, key="property_documents_target")
+    bien_id = None if choice == 0 else int(choice)
+    nom_bien = options[choice]
+    today = date.today()
+    documents = documents_bien(bien_id, inclure_communs=False)
+
+    if bien_id is not None:
+        bien = existing[existing.id == bien_id].iloc[0]
+        attendus = [annexe for annexe in annexes_attendues(bien) if annexe.source == "bien"]
+        lignes = statut_annexes(attendus, documents, {}, today)
+        resume = pd.DataFrame([{"Document": ligne["annexe"], "Obligatoire": "Oui" if ligne["requise"] else "Selon le cas",
+                                "État": {"présente": "✅ valide", "expirée": "❌ expiré", "manquante": "⚠️ à déposer"}.get(ligne["statut"], "—"),
+                                "Fichier": ligne["fichier"] or "", "Expire le": ligne["expiration"], "Pourquoi": ligne["raison"]} for ligne in lignes])
+        st.markdown("**Diagnostics de ce logement**")
+        afficher_tableau(resume, hide_index=True, width="stretch")
+
+    with st.container(border=True):
+        st.markdown("**Déposer un document**")
+        types = TYPES_DOCUMENTS_COMMUNS if bien_id is None else TYPES_DOCUMENTS_BIEN
+        type_document = st.selectbox("Type de document", types, key=f"property_document_type_{choice}")
+        if type_document in AIDE_VALIDITE:
+            st.caption("Validité : " + AIDE_VALIDITE[type_document])
+        with st.form(f"property_document_upload_{choice}", clear_on_submit=True):
+            fichier = st.file_uploader("Fichier (PDF ou image)", type=["pdf", "png", "jpg", "jpeg"])
+            c1, c2 = st.columns(2)
+            realisation = c1.date_input("Date de réalisation / du document", value=None, format="DD/MM/YYYY")
+            expiration_saisie = c2.date_input("Date d'expiration (sinon calculée)", value=None, format="DD/MM/YYYY")
+            plomb = st.checkbox("Le constat révèle du plomb (validité limitée à 6 ans)") if type_document == "Plomb (CREP)" else False
+            notes = st.text_input("Notes", placeholder="Ex. classe D, 250 kWh/m²/an, diagnostiqueur…")
+            if st.form_submit_button("Enregistrer le document", type="primary"):
+                if fichier is None:
+                    st.warning("Choisissez un fichier.")
+                else:
+                    expiration = expiration_saisie or date_expiration_document(type_document, realisation, plomb)
+                    classer_document_bien(bien_id, nom_bien, type_document, fichier, realisation, expiration, notes)
+                    st.session_state["property_document_message"] = f"{type_document} enregistré" + (
+                        f", valable jusqu'au {expiration.strftime('%d/%m/%Y')}." if expiration else " (sans limite de validité).")
+                    st.rerun()
+    message = st.session_state.pop("property_document_message", None)
+    if message:
+        st.success(message)
+
+    if documents.empty:
+        st.info("Aucun document enregistré.")
+        return
+    st.markdown("**Documents enregistrés** (le plus récent de chaque type est utilisé)")
+    for _, document in documents.iterrows():
+        validite = statut_validite(document.date_expiration, today)
+        expiration = "" if pd.isna(document.date_expiration) else f" — expire le {en_date(document.date_expiration).strftime('%d/%m/%Y')}"
+        c1, c2, c3 = st.columns([5, 1.4, 1])
+        c1.markdown(f"**{document.type_document}** · {document.nom_fichier} · {validite}{expiration}"
+                    + (f"  \n:gray[{document.notes}]" if isinstance(document.notes, str) and document.notes else ""))
+        contenu = lire_document(document.chemin_fichier)
+        if contenu is not None:
+            c2.download_button("Télécharger", data=contenu, file_name=document.nom_fichier, mime=document.mime_type or "application/octet-stream",
+                               key=f"property_document_download_{document.id}")
+        else:
+            c2.caption("Fichier introuvable")
+        if c3.button("Supprimer", key=f"property_document_delete_{document.id}"):
+            effacer_document(supprimer_document_bien(int(document.id)))
+            st.rerun()
 
 
 def tenants() -> None:
@@ -803,7 +893,11 @@ def leases() -> None:
     current = active_leases()
     all_leases = historique_baux()
 
-    summary_tab, create_tab, edit_tab, end_tab, history_tab = st.tabs(["Récapitulatif", "Créer une location", "Modifier un bail", "Terminer un bail", "Historique"])
+    summary_tab, create_tab, contract_tab, edit_tab, end_tab, history_tab = st.tabs(
+        ["Récapitulatif", "Créer une location", "Contrat et documents", "Modifier un bail", "Terminer un bail", "Historique"])
+
+    with contract_tab:
+        contrat_et_documents()
 
     with summary_tab:
         st.subheader("État de toutes les locations")
@@ -845,10 +939,13 @@ def leases() -> None:
             periodicity = c13.selectbox("Périodicité", ["Mensuelle"])
             payment_term = c14.selectbox("Terme de paiement", ["À échoir", "À terme échu"])
             deposit = st.number_input("Dépôt de garantie (€)", min_value=0.0, value=monthly_rent, step=10.0, key=f"deposit_{property_id}", help="Prérempli avec un mois de loyer hors charges ; ajustable si nécessaire.")
-            signature_date = start_date
             revision_date = start_date
             renewal_date = start_date
-            st.caption(f"Date de signature, date annuelle de révision et date de renouvellement : {start_date.strftime('%d/%m/%Y')}.")
+            s1, s2 = st.columns(2)
+            signature_date = s1.date_input("Date de signature", value=start_date, format="DD/MM/YYYY",
+                                           help="Elle détermine la version du contrat type et l'IRL de référence (dernier publié à cette date).")
+            signature_place = s2.text_input("Lieu de signature", value=texte_ou_vide(selected_property["city"]))
+            st.caption(f"Date annuelle de révision du loyer : {start_date.strftime('%d/%m')} (date de prise d'effet).")
             first_payment = st.number_input("Première échéance (€)", min_value=0.0, value=calculer_premiere_echeance_prorata(start_date, monthly_rent, monthly_charges), step=10.0, key=f"first_payment_{property_id}_{start_date.isoformat()}", help="Prérempli au prorata des jours d'occupation du mois de prise d'effet et actualisé au changement de la date de début.")
             first_period = month_label(start_date)
             st.caption(f"Période de la première échéance : {first_period}.")
@@ -865,7 +962,15 @@ def leases() -> None:
             )
             st.caption("Une clause de révision annuelle selon l'IRL INSEE sera systématiquement intégrée au bail.")
             zone_irl = st.selectbox("Zone IRL", ["Métropole", "Corse", "Outre-mer"])
-            notes = st.text_area("Notes du bail")
+            with st.expander("Clauses du contrat (modifiables ensuite dans « Contrat et documents »)"):
+                k1, k2 = st.columns(2)
+                payment_method = k1.selectbox("Mode de paiement", MODES_PAIEMENT)
+                guarantee_type = k2.selectbox("Garantie complémentaire", GARANTIES)
+                guarantor = st.text_input("Garant ou n° de visa Visale", help="Nom et adresse de la caution, ou numéro de visa Visale.")
+                other_tenants = st.text_area("Autres preneurs (un par ligne : Prénom Nom)", help="Conjoint, partenaire ou colocataire signataire du bail : ils sont solidaires.")
+                works = st.text_area("Travaux réalisés depuis le précédent locataire", placeholder="Ex. peinture du séjour (2026), remplacement du chauffe-eau")
+                special_conditions = st.text_area("Conditions particulières", placeholder="Clauses propres à ce logement, sans contredire la loi.")
+            notes = st.text_area("Notes du bail (internes, non imprimées)")
             if st.form_submit_button("Créer le bail", type="primary"):
                 overlap = scalar("SELECT COUNT(*) FROM baux WHERE bien_id=:property_id AND actif=TRUE",
                                  {"property_id": property_id})
@@ -874,101 +979,33 @@ def leases() -> None:
                 elif overlap:
                     st.warning("Ce bien a déjà une location active. Clôturez-la avant d'en créer une autre.")
                 else:
-                    irl = dernier_indice_irl(zone_irl)
+                    irl = indice_irl_publie_au(zone_irl, signature_date)
+                    previous = loyer_du_precedent_locataire(int(property_id), 0, signature_date)
                     new_lease_id = execute_insert_id(
                         """INSERT INTO baux (bien_id,locataire_id,date_debut,date_signature,date_fin,loyer_mensuel,charges_mensuelles,mode_charges,
-                           jour_paiement,periodicite_paiement,terme_paiement,depot_garantie,premiere_echeance,periode_premiere_echeance,reference_caf,clause_revision_loyer,date_revision_loyer,date_dernier_renouvellement,zone_irl,indice_irl_reference,periode_irl_reference,notes)
+                           jour_paiement,periodicite_paiement,terme_paiement,depot_garantie,premiere_echeance,periode_premiere_echeance,reference_caf,clause_revision_loyer,date_revision_loyer,date_dernier_renouvellement,zone_irl,indice_irl_reference,periode_irl_reference,notes,
+                           lieu_signature,mode_paiement,autres_preneurs,travaux_depuis_dernier_bail,garantie_type,garant,conditions_particulieres,loyer_precedent,date_loyer_precedent)
                            VALUES (:property_id,:tenant_id,:start_date,:signature,:end_date,:monthly_rent,:monthly_charges,:charges_mode,
-                           :payment_day,:periodicity,:payment_term,:deposit,:first_payment,:first_period,:caf_reference,TRUE,:revision_date,:renewal_date,:zone_irl,:irl_value,:irl_period,:notes)""",
+                           :payment_day,:periodicity,:payment_term,:deposit,:first_payment,:first_period,:caf_reference,TRUE,:revision_date,:renewal_date,:zone_irl,:irl_value,:irl_period,:notes,
+                           :signature_place,:payment_method,:other_tenants,:works,:guarantee_type,:guarantor,:special_conditions,:previous_rent,:previous_date)""",
                         {"property_id": property_id, "tenant_id": tenant_id, "start_date": start_date,
                          "end_date": end_date, "monthly_rent": monthly_rent, "monthly_charges": monthly_charges,
                          "signature": signature_date, "charges_mode": charges_mode, "payment_day": payment_day, "periodicity": periodicity, "payment_term": payment_term,
                          "deposit": deposit, "first_payment": calculer_premiere_echeance_prorata(start_date, monthly_rent, monthly_charges) if prorata_auto else first_payment, "first_period": first_period, "caf_reference": caf_reference,
                          "revision_date": revision_date, "renewal_date": renewal_date, "zone_irl": zone_irl,
                          "irl_value": float(irl["valeur"]) if irl else None,
-                         "irl_period": f"T{irl['trimestre']} {irl['annee']}" if irl else None, "notes": notes},
+                         "irl_period": f"T{irl['trimestre']} {irl['annee']}" if irl else None, "notes": notes,
+                         "signature_place": signature_place or None, "payment_method": payment_method, "other_tenants": other_tenants or None,
+                         "works": works or None, "guarantee_type": guarantee_type, "guarantor": guarantor or None,
+                         "special_conditions": special_conditions or None, "previous_rent": previous["loyer"] if previous else None,
+                         "previous_date": previous["date"] if previous else None},
                     )
                     if caf_amount > 0:
                         enregistrer_prevision_caf(new_lease_id, caf_start, caf_amount, "Saisi à la création du bail")
                     creer_echeances_locatives()
-                    st.session_state["confirmation_creation_bail"] = "Bail créé avec succès."
+                    st.session_state["confirmation_creation_bail"] = "Bail créé. Éditez le contrat, l'état des lieux et déposez les pièces dans l'onglet « Contrat et documents »."
                     st.rerun()
 
-
-        if not current.empty:
-                st.divider()
-                st.subheader("Éditer le document du bail")
-                document_bail = st.selectbox(
-                    "Bail à éditer", current.id.tolist(),
-                    format_func=lambda value: (
-                        f"{current.loc[current.id == value, 'property_name'].iloc[0]} — "
-                        f"{current.loc[current.id == value, 'address'].iloc[0]} — "
-                        f"{current.loc[current.id == value, 'first_name'].iloc[0]} {current.loc[current.id == value, 'last_name'].iloc[0]}"
-                    ), key="lease_document",
-                )
-                bail_document = current[current.id == document_bail].iloc[0]
-                irl_actuel = dernier_indice_irl(bail_document.zone_irl)
-                st.caption(
-                    f"Référence IRL enregistrée : {bail_document.periode_irl_reference or 'non renseignée'} "
-                    f"({euro(bail_document.indice_irl_reference) if not pd.isna(bail_document.indice_irl_reference) else 'non renseignée'})."
-                )
-                if irl_actuel is not None and st.button("Mettre à jour avec le dernier IRL enregistré"):
-                    execute("UPDATE baux SET indice_irl_reference=:value,periode_irl_reference=:period WHERE id=:id", {
-                        "id": int(document_bail), "value": float(irl_actuel["valeur"]),
-                        "period": f"T{irl_actuel['trimestre']} {irl_actuel['annee']}",
-                    })
-                    st.success("Référence IRL mise à jour.")
-                    st.rerun()
-                details_sci = organisation()
-                annexe_types = ["notice d'information", "état des lieux d'entrée", "dossier de diagnostic technique", "attestation d'assurance", "DPE", "règlement de copropriété", "ERP", "plomb", "électricité", "gaz", "diagnostic bruit", "grille de vétusté", "acte de cautionnement"]
-                existing_annexes = annexes_du_bail(int(document_bail))
-                with st.expander("Annexes du bail"):
-                    with st.form("lease_annexes"):
-                        annex_values = {}
-                        for annex_type in annexe_types:
-                            current_annex = existing_annexes[existing_annexes.type_annexe == annex_type]
-                            status = current_annex.statut.iloc[0] if not current_annex.empty else "manquante"
-                            expiration = current_annex.date_expiration.iloc[0] if not current_annex.empty else None
-                            c1, c2, c3 = st.columns([2.2, 1.5, 2])
-                            c1.write(annex_type)
-                            annex_values[annex_type] = (
-                                c2.selectbox("Statut", ["requise", "non applicable", "présente", "manquante", "expirée"], index=["requise", "non applicable", "présente", "manquante", "expirée"].index(status), key=f"annex_status_{document_bail}_{annex_type}"),
-                                c3.date_input("Expiration", value=expiration, key=f"annex_exp_{document_bail}_{annex_type}", label_visibility="collapsed"),
-                            )
-                        if st.form_submit_button("Enregistrer les annexes"):
-                            for annex_type, (status, expiration) in annex_values.items():
-                                sauvegarder_annexe_bail(int(document_bail), annex_type, status, expiration)
-                            st.success("Annexes enregistrées.")
-                            st.rerun()
-
-                mode_label = st.radio("Mode de génération", ["Brouillon", "Final"], horizontal=True)
-                mode = "brouillon" if mode_label == "Brouillon" else "final"
-                db_annexes = annexes_du_bail(int(document_bail))
-                annexes = [AnnexData(row.type_annexe, row.statut, row.date_expiration, row.nom_fichier or "") for _, row in db_annexes.iterrows()]
-                try:
-                    pdf, validation, report, template = generate_lease_document(bail_document, details_sci, annexes, mode)
-                except ValueError as exc:
-                    # Ex. bail signé avant le premier modèle juridique disponible :
-                    # le reste de la page (clôture, historique) doit rester utilisable.
-                    st.info(f"Document non généré pour ce bail : {exc}")
-                    pdf, validation, report, template = None, None, {}, None
-                for warning in (validation.warnings if validation else []):
-                    st.warning(warning)
-                for error in (validation.errors if validation else []):
-                    st.error(error)
-                if report and template:
-                    st.caption(f"Contrôle PDF : {report.get('pages', 0)} page(s), version {template.identifier}, hash {report.get('hash', '')[:12]}…")
-                if pdf:
-                    filename = re.sub(r"[^a-zA-Z0-9_-]", "_", str(bail_document.property_name))
-                    document_filename = f"bail_{filename}_{mode}.pdf"
-                    if st.download_button(f"Télécharger le bail {mode_label.lower()} PDF", data=pdf, file_name=f"bail_{filename}_{mode}.pdf", mime="application/pdf", type="primary"):
-                        classer_document_locatif(
-                            int(document_bail), int(bail_document.locataire_id), bail_document.first_name,
-                            bail_document.last_name, "baux", document_filename, pdf,
-                        )
-                    if mode == "final" and st.button("Archiver définitivement ce bail"):
-                        archiver_bail_final(int(document_bail), template.identifier, mode, report["hash"], pdf, report)
-                        st.success("Bail final archivé avec son hash et sa version juridique.")
 
 
     with edit_tab:
@@ -1110,129 +1147,455 @@ def leases() -> None:
             afficher_tableau(display[["Statut", "Logement", "Adresse", "Locataire", "Début", "Fin effective", "Loyer", "Charges", "Préavis reçu", "Fin théorique préavis", "Auteur préavis", "Motif de fin"]], hide_index=True, width="stretch")
 
 
+CHOIX_ANNEXE = {"Automatique": "requise", "Non applicable": "non applicable", "Remise sur papier": "présente"}
+ICONES_ANNEXE = {"présente": "✅ jointe", "présente (papier)": "📄 sur papier", "expirée": "❌ expirée", "manquante": "⚠️ manquante", "non applicable": "— non applicable"}
+
+
+def annexes_du_contrat(bail, signature: date) -> list[dict]:
+    """Statut des annexes du bail, à partir des documents du logement et du bail."""
+    colonnes = ["type_document", "nom_fichier", "chemin_fichier", "date_expiration", "cree_le"]
+    documents = pd.concat([documents_bien(int(bail.bien_id))[colonnes], documents_du_bail(int(bail.id))[colonnes]], ignore_index=True)
+    attendues = annexes_attendues(bail, texte_ou_vide(bail.garantie_type))
+    return statut_annexes(attendues, documents, choix_annexes_bail(int(bail.id)), signature)
+
+
+def index_ou_zero(options: list, value) -> int:
+    return options.index(value) if value in options else 0
+
+
+def contrat_et_documents() -> None:
+    baux = tous_les_baux()
+    if baux.empty:
+        st.info("Aucun bail enregistré.")
+        return
+    labels = {int(row.id): f"{'' if row.active else '[Terminé] '}{row.property_name} — {row.first_name} {row.last_name} "
+                           f"(début {en_date(row.start_date).strftime('%d/%m/%Y')})" for _, row in baux.iterrows()}
+    bail_id = st.selectbox("Bail", list(labels), format_func=labels.get, key="contract_lease")
+    bail = baux[baux.id == bail_id].iloc[0]
+    details_sci = organisation()
+    start = en_date(bail.start_date)
+    signature = en_date(bail.date_signature) if not pd.isna(bail.date_signature) else start
+    message = st.session_state.pop("contract_message", None)
+    if message:
+        st.success(message)
+    if not details_sci["legal_name"] or not details_sci["address"]:
+        st.warning("Renseignez d'abord la SCI (dénomination, siège, nature) dans « Paramètres SCI » : elle figure sur tous les documents.")
+    sections = ["1. Clauses du contrat", "2. Annexes", "3. Bail à imprimer", "4. État des lieux", "5. Documents signés"]
+    section = st.segmented_control("Étape", sections, default=sections[2], key=f"contract_section_{bail_id}", label_visibility="collapsed") or sections[2]
+
+    if section == sections[0]:
+        indices = indices_irl()
+        zone = indices[indices.zone_irl == bail.zone_irl]
+        valeurs = {f"T{row.trimestre} {row.annee}": float(row.valeur) for _, row in zone.iterrows()}
+        reference = texte_ou_vide(bail.periode_irl_reference)
+        if reference and reference not in valeurs and not pd.isna(bail.indice_irl_reference):
+            valeurs[reference] = float(bail.indice_irl_reference)
+        if not reference:
+            publie = indice_irl_publie_au(bail.zone_irl, signature)
+            reference = f"T{publie['trimestre']} {publie['annee']}" if publie else ""
+        suggestion = loyer_du_precedent_locataire(int(bail.bien_id), int(bail.id), signature)
+        with st.form(f"contract_clauses_{bail_id}"):
+            c1, c2, c3 = st.columns(3)
+            date_signature = c1.date_input("Date de signature", value=signature, format="DD/MM/YYYY")
+            lieu = c2.text_input("Lieu de signature", value=texte_ou_vide(bail.lieu_signature) or texte_ou_vide(bail.city))
+            termes = ["À échoir", "À terme échu"]
+            terme = c3.selectbox("Paiement", termes, index=index_ou_zero(termes, texte_ou_vide(bail.terme_paiement)))
+            c4, c5 = st.columns(2)
+            mode_paiement = c4.selectbox("Mode de paiement", MODES_PAIEMENT, index=index_ou_zero(MODES_PAIEMENT, texte_ou_vide(bail.mode_paiement)))
+            garantie = c5.selectbox("Garantie complémentaire", GARANTIES, index=index_ou_zero(GARANTIES, texte_ou_vide(bail.garantie_type)))
+            garant = st.text_input("Garant (nom et adresse) ou n° de visa Visale", value=texte_ou_vide(bail.garant))
+            autres = st.text_area("Autres preneurs (un par ligne : Prénom Nom)", value=texte_ou_vide(bail.autres_preneurs),
+                                  help="Conjoint, partenaire de PACS ou colocataire signataire : tous sont tenus solidairement.")
+            travaux = st.text_area("Travaux réalisés depuis le précédent locataire", value=texte_ou_vide(bail.travaux_depuis_dernier_bail),
+                                   placeholder="Nature et montant, ex. remplacement du chauffe-eau (850 €). Vide = néant.")
+            st.markdown("**Loyer et révision**")
+            r1, r2 = st.columns(2)
+            date_revision = r1.date_input("Date annuelle de révision", value=en_date(bail.date_revision_loyer) if not pd.isna(bail.date_revision_loyer) else start, format="DD/MM/YYYY")
+            periodes = list(valeurs)
+            periode = r2.selectbox(f"IRL de référence ({bail.zone_irl})", periodes, index=index_ou_zero(periodes, reference),
+                                   format_func=lambda value: f"{value} — {valeurs[value]:.2f}".replace(".", ","),
+                                   help="Le dernier IRL publié à la date de signature du bail.") if periodes else None
+            p1, p2 = st.columns(2)
+            loyer_stocke = None if pd.isna(bail.loyer_precedent) else float(bail.loyer_precedent)
+            loyer_prec = p1.number_input("Dernier loyer du précédent locataire (€)", min_value=0.0, step=10.0,
+                                         value=loyer_stocke if loyer_stocke is not None else (suggestion["loyer"] if suggestion else 0.0),
+                                         help="Mention obligatoire si le précédent locataire est parti moins de 18 mois avant la signature. 0 = sans objet.")
+            date_stockee = None if pd.isna(bail.date_loyer_precedent) else en_date(bail.date_loyer_precedent)
+            date_prec = p2.date_input("Date de son dernier versement", value=date_stockee or (suggestion["date"] if suggestion else None), format="DD/MM/YYYY")
+            z1, z2 = st.columns(2)
+            zone_tendue = z1.checkbox("Logement situé en zone tendue", value=bool(nombre_ou_zero(bail.zone_tendue)),
+                                      help="Préavis du locataire réduit à un mois ; hausse de loyer encadrée à la relocation.")
+            servitude = z2.checkbox("Servitude de résidence principale (PLU)", value=bool(nombre_ou_zero(bail.servitude_residence_principale)),
+                                    help="Rare : seulement si le plan local d'urbanisme l'impose à ce logement.")
+            conditions = st.text_area("Conditions particulières", value=texte_ou_vide(bail.conditions_particulieres), height=120,
+                                      help="Ajoutées telles quelles au contrat. Une clause contraire à la loi de 1989 serait réputée non écrite.")
+            if st.form_submit_button("Enregistrer les clauses", type="primary"):
+                modifier_contrat_bail(int(bail_id), {
+                    "date_signature": date_signature, "lieu_signature": lieu or None, "mode_paiement": mode_paiement, "autres_preneurs": autres or None,
+                    "travaux": travaux or None, "garantie_type": garantie, "garant": garant or None, "servitude": servitude, "zone_tendue": zone_tendue,
+                    "loyer_precedent": loyer_prec or None, "date_loyer_precedent": date_prec if loyer_prec else None,
+                    "conditions_particulieres": conditions or None, "terme_paiement": terme, "date_revision_loyer": date_revision,
+                    "indice_irl_reference": valeurs[periode] if periode else None, "periode_irl_reference": periode,
+                })
+                st.session_state["contract_message"] = "Clauses enregistrées : elles figurent dans le prochain bail généré."
+                st.rerun()
+        if suggestion and loyer_stocke is None:
+            st.caption(f"Proposé d'après l'historique : dernier loyer du précédent locataire {euro(suggestion['loyer'])}, bail terminé le {suggestion['fin'].strftime('%d/%m/%Y')}.")
+        st.caption("Le loyer, les charges et le dépôt se modifient dans « Modifier un bail » et « Révisions de loyer ».")
+
+    elif section == sections[1]:
+        lignes = annexes_du_contrat(bail, signature)
+        st.caption(f"Statut à la date de signature ({signature.strftime('%d/%m/%Y')}). Les diagnostics se déposent une fois dans "
+                   "Appartements → Documents du logement ; la notice d'information dans les documents communs ; l'assurance et "
+                   "l'état des lieux signé dans l'étape 5.")
+        afficher_tableau(pd.DataFrame([{"Annexe": ligne["annexe"], "Statut": ICONES_ANNEXE.get(ligne["statut"], ligne["statut"]),
+                                        "Fichier": ligne["fichier"] or "", "Expire le": ligne["expiration"], "Règle": ligne["raison"]} for ligne in lignes]),
+                         hide_index=True, width="stretch")
+        choix = choix_annexes_bail(int(bail_id))
+        inverse = {valeur: cle for cle, valeur in CHOIX_ANNEXE.items()}
+        with st.form(f"contract_annexes_{bail_id}"):
+            st.markdown("**Réglages manuels** — « Non applicable » (ex. pas de gaz, logement récent) ou « Remise sur papier » (pièce remise sans fichier).")
+            reglages = {}
+            for ligne in lignes:
+                a1, a2 = st.columns([3, 2])
+                a1.write(ligne["annexe"])
+                options = list(CHOIX_ANNEXE)
+                reglages[ligne["annexe"]] = a2.selectbox("Réglage", options, index=options.index(inverse.get(choix.get(ligne["annexe"], ""), "Automatique")),
+                                                          key=f"annex_choice_{bail_id}_{ligne['annexe']}", label_visibility="collapsed")
+            if st.form_submit_button("Enregistrer les réglages"):
+                for annexe, valeur in reglages.items():
+                    sauvegarder_annexe_bail(int(bail_id), annexe, CHOIX_ANNEXE[valeur])
+                st.session_state["contract_message"] = "Réglages des annexes enregistrés."
+                st.rerun()
+
+    elif section == sections[2]:
+        lignes = annexes_du_contrat(bail, signature)
+        mode_label = st.radio("Version", ["Brouillon (à relire)", "Final (à signer)"], horizontal=True, key=f"lease_mode_{bail_id}")
+        mode = "final" if mode_label.startswith("Final") else "brouillon"
+        annexes = [AnnexData(ligne["annexe"], ligne["statut"], ligne["expiration"], ligne["fichier"] or "") for ligne in lignes if ligne["statut"] != "non applicable"]
+        pdf, validation, report, template = generate_lease_document(bail, details_sci, annexes, mode)
+        for error in validation.errors:
+            st.error(error)
+        if validation.warnings:
+            with st.expander(f"Points à vérifier ({len(validation.warnings)})", expanded=mode == "final"):
+                for warning in validation.warnings:
+                    st.markdown(f"- {warning}")
+        if pdf:
+            st.caption(f"{report.get('pages', 0)} pages — contrat type {template.identifier} ({template.source}).")
+            nom = f"bail_{nom_fichier_sur(bail.property_name)}_{nom_fichier_sur(bail.last_name)}_{mode}"
+            c1, c2, c3 = st.columns(3)
+            c1.download_button("Télécharger le bail (PDF)", data=pdf, file_name=f"{nom}.pdf", mime="application/pdf", type="primary", key=f"lease_pdf_{bail_id}_{mode}")
+            fichiers = [(ligne["annexe"], chemin_document(ligne["chemin"])) for ligne in lignes if ligne["statut"] == "présente" and chemin_document(ligne["chemin"])]
+            if fichiers:
+                dossier, ignorees = assembler_pdf(pdf, fichiers)
+                c2.download_button(f"Bail + {len(fichiers) - len(ignorees)} annexe(s) en un seul PDF", data=dossier, file_name=f"{nom}_avec_annexes.pdf",
+                                   mime="application/pdf", key=f"lease_bundle_{bail_id}_{mode}")
+                if ignorees:
+                    st.caption("Annexes non intégrées (format illisible) : " + ", ".join(ignorees))
+            if mode == "final" and c3.button("Archiver cette version", key=f"lease_archive_{bail_id}",
+                                             help="Conserve en base le PDF exact remis à la signature, avec son empreinte."):
+                archiver_bail_final(int(bail_id), template.identifier, mode, report["hash"], pdf, report)
+                st.success("Bail archivé avec son empreinte et sa version juridique.")
+            st.caption("Après signature, déposez le bail signé (scan) dans l'étape 5.")
+
+    elif section == sections[3]:
+        sortie = st.radio("État des lieux", ["Entrée", "Sortie"], horizontal=True, index=0 if bool(bail.active) else 1, key=f"edl_type_{bail_id}") == "Sortie"
+        fin = None if pd.isna(bail.end_date) else en_date(bail.end_date)
+        c1, c2, c3 = st.columns(3)
+        date_edl = c1.date_input("Date de l'état des lieux", value=(fin or date.today()) if sortie else start, format="DD/MM/YYYY", key=f"edl_date_{bail_id}_{sortie}")
+        date_vide = c2.checkbox("Laisser la date en blanc", key=f"edl_blank_{bail_id}")
+        date_entree = c3.date_input("Date de l'état des lieux d'entrée", value=start, format="DD/MM/YYYY", key=f"edl_entry_{bail_id}") if sortie else None
+        st.markdown("**Pièces** — ajoutez, renommez ou supprimez des lignes ; le type choisit la liste d'éléments à examiner.")
+        defaut = pd.DataFrame([{"Pièce": piece.nom, "Type": piece.type_piece}
+                               for piece in pieces_par_defaut(None if pd.isna(bail.rooms) else float(bail.rooms), texte_ou_vide(bail.parties_annexes))])
+        pieces = st.data_editor(defaut, num_rows="dynamic", hide_index=True, width="stretch", key=f"edl_rooms_{bail_id}", column_config={
+            "Pièce": st.column_config.TextColumn(required=True), "Type": st.column_config.SelectboxColumn(options=list(TYPES_PIECES), required=True)})
+        compteurs_possibles = ["Électricité (n° PDL)", "Eau froide", "Eau chaude", "Gaz (n° PCE)", "Chauffage collectif (répartiteurs)"]
+        compteurs = st.multiselect("Compteurs à relever", compteurs_possibles, key=f"edl_meters_{bail_id}",
+                                   default=compteurs_par_defaut(texte_ou_vide(bail.chauffage), texte_ou_vide(bail.eau_chaude)))
+        cles = st.data_editor(pd.DataFrame([{"Clé / accès": nom, "Nombre": ""} for nom in ("Logement", "Boîte aux lettres", "Badge / bip / digicode", "Cave / garage / local", "Autres")]),
+                              num_rows="dynamic", hide_index=True, width="stretch", key=f"edl_keys_{bail_id}",
+                              column_config={"Clé / accès": st.column_config.TextColumn(required=True), "Nombre": st.column_config.TextColumn()})
+        donnees = build_lease_data(bail, details_sci)
+        locataires = [tenant.full_name for tenant in donnees.tenants]
+        pieces_valides = [Piece(str(row["Pièce"]), str(row["Type"])) for _, row in pieces.iterrows()
+                          if isinstance(row["Pièce"], str) and row["Pièce"].strip() and row["Type"] in TYPES_PIECES]
+        pdf = generer_etat_des_lieux(DonneesEtatDesLieux(
+            sortie=sortie, date_etat=None if date_vide else date_edl, bailleur=details_sci["legal_name"] or "",
+            adresse_bailleur=str(details_sci["address"] or "").replace("\n", ", "), locataires=locataires,
+            adresse_logement=format_address(donnees.property), type_logement=donnees.property.property_type,
+            surface=texte_ou_vide(bail.surface), pieces_principales="" if pd.isna(bail.rooms) else str(int(float(bail.rooms))),
+            pieces=pieces_valides, compteurs=compteurs,
+            cles=[(str(row["Clé / accès"]), texte_ou_vide(row["Nombre"])) for _, row in cles.iterrows() if isinstance(row["Clé / accès"], str) and row["Clé / accès"].strip()],
+            date_entree=date_entree))
+        type_nom = "sortie" if sortie else "entree"
+        libelle_type = "de sortie" if sortie else "d'entrée"
+        st.download_button(f"Télécharger l'état des lieux {libelle_type} à imprimer (PDF)", data=pdf, type="primary",
+                           file_name=f"etat_des_lieux_{type_nom}_{nom_fichier_sur(bail.property_name)}_{nom_fichier_sur(bail.last_name)}.pdf",
+                           mime="application/pdf", key=f"edl_pdf_{bail_id}")
+        st.caption("Imprimez-le en deux exemplaires, complétez-le ensemble pièce par pièce, signez-le, puis déposez le scan dans l'étape 5.")
+
+    else:
+        with st.form(f"lease_files_{bail_id}", clear_on_submit=True):
+            c1, c2 = st.columns(2)
+            type_document = c1.selectbox("Type de document", TYPES_DOCUMENTS_BAIL)
+            fichier = c2.file_uploader("Fichier (PDF ou image)", type=["pdf", "png", "jpg", "jpeg"])
+            c3, c4 = st.columns(2)
+            date_document = c3.date_input("Date du document (assurance : début de validité)", value=None, format="DD/MM/YYYY")
+            expiration_saisie = c4.date_input("Date d'expiration (assurance : 1 an si vide)", value=None, format="DD/MM/YYYY")
+            notes = st.text_input("Notes", placeholder="Ex. assureur, numéro de contrat")
+            if st.form_submit_button("Enregistrer le document", type="primary"):
+                if fichier is None:
+                    st.warning("Choisissez un fichier.")
+                else:
+                    expiration = expiration_saisie or (date_expiration_document(ASSURANCE, date_document or date.today()) if type_document == ASSURANCE else None)
+                    prefixe = (date_document or date.today()).isoformat()
+                    classer_document_locatif(int(bail_id), int(bail.locataire_id), bail.first_name, bail.last_name, type_document,
+                                             f"{prefixe}_{fichier.name}", fichier.getvalue(), fichier.type or "application/octet-stream",
+                                             expiration, notes or None)
+                    st.session_state["contract_message"] = f"{type_document} enregistré."
+                    st.rerun()
+        documents = documents_du_bail(int(bail_id))
+        if documents.empty:
+            st.info("Aucun document pour ce bail.")
+        for _, document in documents.iterrows():
+            c1, c2, c3 = st.columns([5, 1.4, 1])
+            expiration = "" if pd.isna(document.date_expiration) else f" — {statut_validite(document.date_expiration, date.today()).lower()} (expire le {en_date(document.date_expiration).strftime('%d/%m/%Y')})"
+            c1.markdown(f"**{document.type_document}** · {document.nom_fichier}{expiration}"
+                        + (f"  \n:gray[{document.notes}]" if isinstance(document.notes, str) and document.notes else ""))
+            contenu = lire_document(document.chemin_fichier)
+            if contenu is not None:
+                c2.download_button("Télécharger", data=contenu, file_name=document.nom_fichier, mime=document.mime_type or "application/octet-stream",
+                                   key=f"lease_file_download_{document.id}")
+            else:
+                c2.caption("Fichier introuvable")
+            if c3.button("Supprimer", key=f"lease_file_delete_{document.id}"):
+                effacer_document(supprimer_document_locatif(int(document.id)))
+                st.rerun()
+
+
+def importer_irl_insee() -> None:
+    """Met à jour les indices IRL des trois zones depuis l'API publique de l'INSEE."""
+    resultats, erreurs = [], []
+    for zone in SERIES_IRL:
+        try:
+            nouveaux = importer_indices_irl(zone, telecharger_indices(zone))
+            resultats.append(f"{zone} : {nouveaux} nouvel(s) indice(s)")
+        except Exception as exc:  # réseau indisponible, réponse inattendue
+            erreurs.append(f"{zone} : {exc}")
+    st.session_state["revision_confirmation"] = "Indices INSEE à jour — " + " ; ".join(resultats) if resultats else None
+    if erreurs:
+        st.session_state["revision_erreur"] = "Import INSEE impossible pour " + " ; ".join(erreurs) + ". Saisissez l'indice à la main dans « Indices IRL »."
+
+
+def actions_revision(revision, details_sci: dict, key: str) -> None:
+    """Courrier à télécharger, puis application au bail ou abandon."""
+    effet = en_date(revision.date_effet)
+    signe = "+" if float(revision.variation) >= 0 else ""
+    st.markdown(f"**{revision.property_name} — {revision.first_name} {revision.last_name}** : {euro(revision.loyer_avant)} → "
+                f"**{euro(revision.loyer_apres)}** ({signe}{euro(revision.variation)} / mois), IRL {revision.periode_indice_ancien} → "
+                f"{revision.periode_indice_nouveau}, effet au {effet.strftime('%d/%m/%Y')}. Statut : *{revision.statut}*.")
+    c1, c2 = st.columns([1, 2])
+    letter_date = c1.date_input("Date du courrier", value=date.today(), format="DD/MM/YYYY", key=f"{key}_letter_date")
+    if not details_sci["legal_name"] or not details_sci["address"]:
+        c2.warning("Renseignez la SCI dans « Paramètres SCI » pour éditer le courrier.")
+    else:
+        try:
+            pdf = make_revision_letter(revision, revision, details_sci, letter_date)
+        except Exception as exc:  # donnée inattendue : le reste de la page reste utilisable
+            pdf = None
+            c2.error(f"Le courrier n'a pas pu être généré : {exc}")
+        if pdf:
+            filename = f"revision_loyer_{nom_fichier_sur(revision.property_name)}_{effet.strftime('%Y_%m_%d')}.pdf"
+            c2.write("")
+            if c2.download_button("Télécharger le courrier de révision (PDF)", data=pdf, file_name=filename, mime="application/pdf",
+                                  type="primary", key=f"{key}_download"):
+                classer_document_locatif(int(revision.bail_id), int(revision.locataire_id), revision.first_name, revision.last_name,
+                                         "Révision de loyer", filename, pdf)
+                marquer_lettre_preparee(int(revision.id))
+    if revision.statut in ("Brouillon", "Lettre préparée"):
+        b1, b2, _ = st.columns([1.3, 1, 2])
+        if b1.button("Appliquer au bail", key=f"{key}_apply", type="primary" if revision.statut == "Lettre préparée" else "secondary",
+                     help="À faire une fois le courrier envoyé : met à jour le loyer du bail et les loyers appelés à partir de la date d'effet."):
+            try:
+                updated = appliquer_revision_loyer(int(revision.id))
+                st.session_state["revision_confirmation"] = (
+                    f"Révision appliquée : nouveau loyer {euro(revision.loyer_apres)}, IRL de référence du bail mis à jour"
+                    + (f", {updated} loyer(s) déjà appelé(s) recalculé(s)." if updated else "."))
+                st.rerun()
+            except ValueError as exc:
+                st.error(str(exc))
+        if b2.button("Abandonner", key=f"{key}_abandon"):
+            abandonner_revision_loyer(int(revision.id))
+            st.rerun()
+
+
 def rent_revisions() -> None:
     st.header("Révisions de loyer")
-    st.info("Pour un logement d'habitation, la révision annuelle suppose une clause au bail, utilise l'IRL prévu au bail et ne peut pas être réclamée après un an. Elle porte sur le loyer hors charges, sans rétroactivité.")
+    st.caption("Chaque année à la date prévue au bail : comparer l'IRL du trimestre de référence à celui de l'année précédente, "
+               "envoyer le courrier, puis appliquer la révision. La demande doit être faite dans l'année qui suit la date de révision ; "
+               "elle prend effet à la date de la demande, sans rétroactivité (article 17-1 de la loi du 6 juillet 1989).")
+    for key, show in (("revision_confirmation", st.success), ("revision_erreur", st.error)):
+        message = st.session_state.pop(key, None)
+        if message:
+            show(message)
+    today = date.today()
     leases_df = active_leases()
-    if leases_df.empty:
-        st.info("Aucun bail actif à réviser.")
-        return
+    revisions = historique_revisions_loyer()
+    indices = indices_irl()
+    details_sci = organisation()
+    todo_tab, prepare_tab, history_tab, index_tab = st.tabs(["À faire", "Préparer une révision", "Historique et courriers", "Indices IRL"])
 
-    prepare_tab, history_tab, index_tab = st.tabs(["Préparer une révision", "Historique", "Indices IRL"])
+    with todo_tab:
+        if leases_df.empty:
+            st.info("Aucun bail actif.")
+        else:
+            lignes = []
+            for _, bail in leases_df.iterrows():
+                periodes = {f"T{row.trimestre} {row.annee}" for _, row in indices[indices.zone_irl == bail.zone_irl].iterrows()}
+                situation = situation_revision(bail, revisions[revisions.bail_id == bail.id] if not revisions.empty else revisions, periodes, today)
+                lignes.append({"Bail": f"{bail.property_name} — {bail.first_name} {bail.last_name}", "Situation": situation["etat"],
+                               "Date de révision": situation["anniversaire"], "À demander avant": situation["limite"],
+                               "IRL à comparer": f"{situation['periode_ancienne']} → {situation['periode_nouvelle']}" if situation["periode_nouvelle"] else "",
+                               "Loyer hors charges": float(bail.monthly_rent)})
+            afficher_tableau(pd.DataFrame(lignes), hide_index=True, width="stretch",
+                             column_config={"Loyer hors charges": st.column_config.NumberColumn(format="%.2f €")})
+            if any("importer" in ligne["Situation"] for ligne in lignes):
+                st.warning("Un indice nécessaire n'est pas encore enregistré.")
+                if st.button("Importer les derniers IRL depuis l'INSEE", key="insee_todo"):
+                    importer_irl_insee()
+                    st.rerun()
+            st.caption("Pour réviser un loyer, ouvrez l'onglet « Préparer une révision ».")
+
     with prepare_tab:
-        labels = {int(row.id): f"{row.property_name} — {row.first_name} {row.last_name}" for _, row in leases_df.iterrows()}
-        bail_id = st.selectbox("Bail concerné", list(labels), format_func=labels.get, key="revision_bail")
-        bail = leases_df[leases_df.id == bail_id].iloc[0]
-        contract_revision_date = en_date(bail["date_revision_loyer"]) if not pd.isna(bail["date_revision_loyer"]) else en_date(bail["start_date"])
-        # La révision se rattache à l'anniversaire le plus récent de la date prévue au bail.
-        default_revision_date = derniere_date_anniversaire(contract_revision_date, date.today())
-
-        with st.expander("Paramètres de révision de ce bail", expanded=not bool(bail["clause_revision_loyer"])):
-            st.caption("La clause IRL est obligatoire dans les baux générés. Vérifiez la date et la zone inscrites au contrat.")
-            with st.form("revision_bail_settings"):
-                c1, c2, c3 = st.columns(3)
-                date_bail = c1.date_input("Date annuelle prévue au bail", value=contract_revision_date)
-                zone_bail = c2.selectbox("Zone IRL", ZONES_IRL, index=ZONES_IRL.index(bail["zone_irl"]) if bail["zone_irl"] in ZONES_IRL else 0)
-                renewal_default = en_date(bail["date_dernier_renouvellement"]) if not pd.isna(bail["date_dernier_renouvellement"]) else en_date(bail["start_date"])
-                renewal_date = c3.date_input("Dernier renouvellement", value=renewal_default)
-                if st.form_submit_button("Enregistrer les paramètres du bail"):
-                    execute("UPDATE baux SET clause_revision_loyer=TRUE,date_revision_loyer=:date_revision,date_dernier_renouvellement=:renewal_date,zone_irl=:zone WHERE id=:id", {"id": int(bail_id), "date_revision": date_bail, "renewal_date": renewal_date, "zone": zone_bail})
-                    st.success("Paramètres de révision enregistrés.")
-                    st.rerun()
-
-        st.caption(f"Loyer hors charges actuel : {euro(bail.monthly_rent)} — DPE : {texte_ou_vide(bail.dpe) or 'non renseigné'}")
-        indices = indices_irl()
-        indices_zone = indices[indices.zone_irl == bail.zone_irl].copy()
-        if len(indices_zone) < 2:
-            st.warning("Ajoutez au moins deux valeurs IRL pour cette zone dans l'onglet « Indices IRL ».")
-            return
-        index_labels = {int(row.id): f"T{row.trimestre} {row.annee} — {float(row.valeur):.2f}".replace(".", ",") for _, row in indices_zone.iterrows()}
-        ids = list(index_labels)
-        periods = {f"T{row.trimestre} {row.annee}": int(row.id) for _, row in indices_zone.iterrows()}
-        # Par défaut : l'IRL de référence inscrit au bail, et le même trimestre un an plus tard.
-        reference_period = texte_ou_vide(bail.get("periode_irl_reference"))
-        old_default = periods.get(reference_period, ids[min(1, len(ids) - 1)])
-        new_default = periods.get(periode_suivante(reference_period), ids[0])
-        if reference_period and periode_suivante(reference_period) not in periods:
-            st.warning(f"L'IRL {periode_suivante(reference_period)} n'est pas encore enregistré : ajoutez-le dans l'onglet « Indices IRL » dès sa publication par l'INSEE.")
-        with st.form(f"prepare_revision_{bail_id}"):
-            c1, c2 = st.columns(2)
-            old_id = c1.selectbox("IRL de référence du bail", ids, format_func=index_labels.get, index=ids.index(old_default))
-            new_id = c2.selectbox("Nouvel IRL publié", ids, format_func=index_labels.get, index=ids.index(new_default))
-            c3, c4 = st.columns(2)
-            revision_date = c3.date_input("Date de révision concernée", value=default_revision_date)
-            effective_date = c4.date_input("Date d'effet / de demande", value=date.today())
-            notes = st.text_area("Notes internes")
-            if st.form_submit_button("Créer le projet de révision", type="primary"):
-                old_index = indices_zone[indices_zone.id == old_id].iloc[0]
-                new_index = indices_zone[indices_zone.id == new_id].iloc[0]
-                blocages, avertissements = verifier_revision(bail, revision_date, effective_date)
-                if old_id == new_id:
-                    blocages.append("L'indice de référence et le nouvel indice doivent être différents.")
-                for message in avertissements:
-                    st.warning(message)
-                if blocages:
-                    for message in blocages:
-                        st.error(message)
-                else:
-                    new_rent, variation = calculer_loyer_revise(bail.monthly_rent, old_index.valeur, new_index.valeur)
-                    enregistrer_revision_loyer({"bail_id": int(bail_id), "date_revision": revision_date, "date_effet": effective_date, "indice_ancien": float(old_index.valeur), "indice_nouveau": float(new_index.valeur), "periode_indice_ancien": f"T{old_index.trimestre} {old_index.annee}", "periode_indice_nouveau": f"T{new_index.trimestre} {new_index.annee}", "loyer_avant": float(bail.monthly_rent), "loyer_apres": new_rent, "variation": variation, "notes": notes})
-                    st.success(f"Projet créé : {euro(bail.monthly_rent)} → {euro(new_rent)} ({euro(variation)} / mois).")
-                    st.rerun()
+        if leases_df.empty:
+            st.info("Aucun bail actif à réviser.")
+        else:
+            preparer_revision(leases_df, revisions, indices, details_sci, today)
 
     with history_tab:
-        revisions = historique_revisions_loyer()
         if revisions.empty:
             st.info("Aucune révision enregistrée.")
         else:
             display = revisions.rename(columns={"property_name": "Bien", "first_name": "Prénom", "last_name": "Nom", "date_revision": "Date de révision", "date_effet": "Date d'effet", "loyer_avant": "Loyer avant", "loyer_apres": "Loyer après", "variation": "Variation", "statut": "Statut"})
             afficher_tableau(display[["Bien", "Prénom", "Nom", "Date de révision", "Date d'effet", "Loyer avant", "Loyer après", "Variation", "Statut"]], hide_index=True, width="stretch", column_config={"Loyer avant": st.column_config.NumberColumn(format="%.2f €"), "Loyer après": st.column_config.NumberColumn(format="%.2f €"), "Variation": st.column_config.NumberColumn(format="%.2f €")})
-            revision_id = st.selectbox("Gérer une révision", revisions.id.tolist(), format_func=lambda value: f"{revisions.loc[revisions.id == value, 'property_name'].iloc[0]} — {revisions.loc[revisions.id == value, 'date_effet'].iloc[0].strftime('%d/%m/%Y')}", key="revision_history")
-            revision = revisions[revisions.id == revision_id].iloc[0]
-            details_sci = organisation()
-            if not details_sci["legal_name"] or not details_sci["address"]:
-                st.warning("Renseignez d'abord les coordonnées de la SCI dans « Paramètres SCI » pour éditer la lettre.")
-            else:
-                pdf = make_revision_letter(revision, revision, details_sci)
-                bail_info = query("SELECT locataire_id FROM baux WHERE id=:id", {"id": int(revision.bail_id)}).iloc[0]
-                document_filename = f"revision_loyer_{revision_id}.pdf"
-                if st.download_button("Télécharger la lettre de révision PDF", data=pdf, file_name=document_filename, mime="application/pdf", type="primary"):
-                    classer_document_locatif(int(revision.bail_id), int(bail_info.locataire_id), revision.first_name, revision.last_name, "revisions_loyer", document_filename, pdf)
-            c1, c2, c3 = st.columns(3)
-            if revision.statut == "Brouillon" and c1.button("Marquer la lettre comme préparée"):
-                marquer_lettre_preparee(int(revision_id))
-                st.rerun()
-            if revision.statut in ("Brouillon", "Lettre préparée") and c2.button("Appliquer cette révision au bail"):
-                try:
-                    appliquer_revision_loyer(int(revision_id))
-                    st.session_state["revision_confirmation"] = "Loyer et IRL de référence du bail mis à jour ; l'historique est conservé. Les échéances à venir utilisent le nouveau loyer."
-                    st.rerun()
-                except ValueError as exc:
-                    st.error(str(exc))
-            if revision.statut in ("Brouillon", "Lettre préparée") and c3.button("Abandonner cette révision"):
-                abandonner_revision_loyer(int(revision_id))
-                st.rerun()
-            confirmation = st.session_state.pop("revision_confirmation", None)
-            if confirmation:
-                st.success(confirmation)
+            revision_id = st.selectbox("Courrier et actions pour la révision", revisions.id.tolist(), format_func=lambda value: f"{revisions.loc[revisions.id == value, 'property_name'].iloc[0]} — effet au {en_date(revisions.loc[revisions.id == value, 'date_effet'].iloc[0]).strftime('%d/%m/%Y')} ({revisions.loc[revisions.id == value, 'statut'].iloc[0]})", key="revision_history")
+            with st.container(border=True):
+                actions_revision(revisions[revisions.id == revision_id].iloc[0], details_sci, f"history_{revision_id}")
 
     with index_tab:
-        st.caption("Les valeurs initiales proviennent de l'INSEE. Ajoutez chaque nouvelle publication pour préparer les prochaines révisions.")
-        values = indices_irl()
-        afficher_tableau(values, hide_index=True, width="stretch", column_config={"valeur": st.column_config.NumberColumn("Valeur IRL", format="%.2f")})
+        c1, c2 = st.columns([1, 2])
+        if c1.button("Importer les derniers IRL depuis l'INSEE", type="primary", key="insee_index"):
+            importer_irl_insee()
+            st.rerun()
+        c2.caption("Interroge l'API publique de l'INSEE (séries Métropole, Corse et Outre-mer). Aucune donnée personnelle n'est envoyée. "
+                   "Sans accès internet, saisissez l'indice ci-dessous.")
+        afficher_tableau(indices, hide_index=True, width="stretch", column_config={"valeur": st.column_config.NumberColumn("Valeur IRL", format="%.2f")})
         with st.form("new_irl"):
             c1, c2, c3, c4 = st.columns(4)
             zone = c1.selectbox("Zone", ZONES_IRL)
             year = c2.number_input("Année", min_value=1990, max_value=2100, value=date.today().year)
             quarter = c3.selectbox("Trimestre", [1, 2, 3, 4])
             value = c4.number_input("Valeur IRL", min_value=0.01, step=0.01, format="%.2f")
-            publication = st.date_input("Date de publication INSEE", value=date.today())
+            publication = st.date_input("Date de publication INSEE", value=date.today(), format="DD/MM/YYYY")
             if st.form_submit_button("Ajouter / mettre à jour l'indice"):
-                execute("""INSERT INTO indices_irl (zone_irl,annee,trimestre,valeur,date_publication,source)
-                           VALUES (:zone,:year,:quarter,:value,:publication,'INSEE')
-                           ON DUPLICATE KEY UPDATE valeur=VALUES(valeur),date_publication=VALUES(date_publication),source='INSEE'""", {"zone": zone, "year": int(year), "quarter": int(quarter), "value": value, "publication": publication})
-                st.success("Indice IRL enregistré.")
+                importer_indices_irl(zone, [{"annee": int(year), "trimestre": int(quarter), "valeur": value, "date_publication": publication}], "INSEE (saisie)")
+                st.session_state["revision_confirmation"] = "Indice IRL enregistré."
                 st.rerun()
+
+
+def preparer_revision(leases_df: pd.DataFrame, revisions: pd.DataFrame, indices: pd.DataFrame, details_sci: dict, today: date) -> None:
+    labels = {int(row.id): f"{row.property_name} — {row.first_name} {row.last_name}" for _, row in leases_df.iterrows()}
+    bail_id = st.selectbox("Bail concerné", list(labels), format_func=labels.get, key="revision_bail")
+    bail = leases_df[leases_df.id == bail_id].iloc[0]
+    revisions_bail = revisions[revisions.bail_id == bail_id] if not revisions.empty else revisions
+    zone = indices[indices.zone_irl == bail.zone_irl]
+    valeurs = {f"T{row.trimestre} {row.annee}": float(row.valeur) for _, row in zone.iterrows()}
+    situation = situation_revision(bail, revisions_bail, set(valeurs), today)
+
+    with st.expander("Paramètres de révision inscrits au bail", expanded=not bool(bail["clause_revision_loyer"]) or not texte_ou_vide(bail.periode_irl_reference)):
+        with st.form(f"revision_bail_settings_{bail_id}"):
+            c1, c2, c3 = st.columns(3)
+            contract_date = en_date(bail["date_revision_loyer"]) if not pd.isna(bail["date_revision_loyer"]) else en_date(bail["start_date"])
+            date_bail = c1.date_input("Date annuelle prévue au bail", value=contract_date, format="DD/MM/YYYY")
+            zone_bail = c2.selectbox("Zone IRL", ZONES_IRL, index=ZONES_IRL.index(bail["zone_irl"]) if bail["zone_irl"] in ZONES_IRL else 0)
+            renewal_default = en_date(bail["date_dernier_renouvellement"]) if not pd.isna(bail["date_dernier_renouvellement"]) else en_date(bail["start_date"])
+            renewal_date = c3.date_input("Dernier renouvellement", value=renewal_default, format="DD/MM/YYYY")
+            periodes_zone = list(valeurs)
+            reference = texte_ou_vide(bail.periode_irl_reference)
+            periode = st.selectbox("Trimestre de l'IRL de référence inscrit au bail", periodes_zone, index=index_ou_zero(periodes_zone, reference),
+                                   format_func=lambda value: f"{value} — {valeurs[value]:.2f}".replace(".", ","),
+                                   help="Seul le trimestre compte pour les révisions suivantes (ex. T3).") if periodes_zone else None
+            clause = st.checkbox("Le bail contient une clause de révision annuelle", value=True,
+                                 help="Cochée par défaut : décochez seulement si votre bail ne prévoit aucune révision.")
+            if st.form_submit_button("Enregistrer les paramètres du bail"):
+                execute("""UPDATE baux SET clause_revision_loyer=:clause,date_revision_loyer=:date_revision,date_dernier_renouvellement=:renewal_date,
+                           zone_irl=:zone, periode_irl_reference=COALESCE(:periode, periode_irl_reference),
+                           indice_irl_reference=COALESCE(:valeur, indice_irl_reference) WHERE id=:id""",
+                        {"id": int(bail_id), "clause": clause, "date_revision": date_bail, "renewal_date": renewal_date, "zone": zone_bail,
+                         "periode": periode, "valeur": valeurs.get(periode) if periode else None})
+                st.session_state["revision_confirmation"] = "Paramètres de révision enregistrés."
+                st.rerun()
+
+    niveau = {"a_faire": st.info, "ok": st.success, "avertissement": st.warning}.get(situation["niveau"], st.info)
+    niveau(f"**{situation['etat']}** — date de révision : {situation['anniversaire'].strftime('%d/%m/%Y')}, "
+           f"demande possible jusqu'au {situation['limite'].strftime('%d/%m/%Y')}."
+           + (f" IRL à comparer : {situation['periode_ancienne']} → {situation['periode_nouvelle']}." if situation["periode_nouvelle"] else ""))
+    if "importer" in situation["etat"] and st.button("Importer les derniers IRL depuis l'INSEE", key="insee_prepare"):
+        importer_irl_insee()
+        st.rerun()
+
+    en_cours = revisions_bail[revisions_bail.statut.isin(["Brouillon", "Lettre préparée"])] if not revisions_bail.empty else revisions_bail
+    for _, revision in en_cours.iterrows():
+        with st.container(border=True):
+            st.markdown("**Révision en cours** — 1. téléchargez et envoyez le courrier ; 2. appliquez-la au bail.")
+            actions_revision(revision, details_sci, f"prepare_{revision.id}")
+
+    if len(valeurs) < 2:
+        st.warning("Il faut au moins deux indices IRL pour cette zone : importez-les depuis l'INSEE (onglet « Indices IRL »).")
+        return
+    if not en_cours.empty:
+        st.caption("Une révision est déjà en cours pour ce bail : appliquez-la ou abandonnez-la avant d'en préparer une autre.")
+        return
+
+    st.markdown("**Nouvelle révision**")
+    periodes = list(valeurs)
+    old_default = situation["periode_ancienne"] if situation["periode_ancienne"] in valeurs else texte_ou_vide(bail.periode_irl_reference)
+    new_default = situation["periode_nouvelle"] if situation["periode_nouvelle"] in valeurs else periodes[0]
+    label = lambda value: f"{value} — {valeurs[value]:.2f}".replace(".", ",")
+    c1, c2 = st.columns(2)
+    old_period = c1.selectbox("IRL de référence (même trimestre, un an plus tôt)", periodes, index=index_ou_zero(periodes, old_default), format_func=label, key=f"rev_old_{bail_id}")
+    new_period = c2.selectbox("Nouvel IRL (dernier publié à la date de révision)", periodes, index=index_ou_zero(periodes, new_default), format_func=label, key=f"rev_new_{bail_id}")
+    c3, c4 = st.columns(2)
+    revision_date = c3.date_input("Date de révision (anniversaire)", value=situation["anniversaire"], format="DD/MM/YYYY", key=f"rev_date_{bail_id}")
+    effective_date = c4.date_input("Date d'effet (date de la demande)", value=max(today, situation["anniversaire"]), format="DD/MM/YYYY", key=f"rev_effect_{bail_id}",
+                                   help="La révision s'applique à partir de la date à laquelle le locataire reçoit la demande, jamais avant la date anniversaire.")
+    new_rent, variation = calculer_loyer_revise(bail.monthly_rent, valeurs[old_period], valeurs[new_period])
+    charges = nombre_ou_zero(bail.monthly_charges)
+    m1, m2, m3 = st.columns(3)
+    m1.metric("Loyer hors charges actuel", euro(bail.monthly_rent), border=True)
+    m2.metric("Nouveau loyer hors charges", euro(new_rent), delta=f"{variation:+.2f} € / mois".replace(".", ","), border=True)
+    m3.metric("Nouveau total mensuel", euro(new_rent + charges), border=True)
+    blocages, avertissements = verifier_revision(bail, revision_date, effective_date)
+    if old_period == new_period:
+        blocages.append("L'indice de référence et le nouvel indice doivent être différents.")
+    if old_period.split()[0] != new_period.split()[0]:
+        avertissements.append("Les deux indices ne portent pas sur le même trimestre : vérifiez le trimestre inscrit au bail.")
+    if variation < 0:
+        avertissements.append("L'IRL a baissé : la révision diminuerait le loyer.")
+    for message in blocages:
+        st.error(message)
+    with st.expander(f"Points de vigilance ({len(avertissements)})"):
+        for message in avertissements:
+            st.markdown(f"- {message}")
+    notes = st.text_input("Notes internes", key=f"rev_notes_{bail_id}")
+    if st.button("Enregistrer la révision et préparer le courrier", type="primary", disabled=bool(blocages), key=f"rev_save_{bail_id}"):
+        enregistrer_revision_loyer({"bail_id": int(bail_id), "date_revision": revision_date, "date_effet": effective_date,
+                                    "indice_ancien": valeurs[old_period], "indice_nouveau": valeurs[new_period],
+                                    "periode_indice_ancien": old_period, "periode_indice_nouveau": new_period,
+                                    "loyer_avant": float(bail.monthly_rent), "loyer_apres": new_rent, "variation": variation, "notes": notes})
+        st.session_state["revision_confirmation"] = f"Révision enregistrée : {euro(bail.monthly_rent)} → {euro(new_rent)}. Téléchargez le courrier ci-dessous."
+        st.rerun()
 
 
 MOIS_COURTS = ["janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc."]
