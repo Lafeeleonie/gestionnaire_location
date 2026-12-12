@@ -33,6 +33,8 @@ def ligne_bail(**changes):
         "deposit": 520, "premiere_echeance": 285.16, "periode_premiere_echeance": "décembre 2026", "periode_irl_reference": "T3 2026",
         "indice_irl_reference": 148.06, "date_revision_loyer": date(2026, 12, 15), "first_name": "Camille", "last_name": "Essai",
         "lieu_signature": "Perpignan", "chauffage": "Individuel électrique", "eau_chaude": "Individuelle électrique",
+        "equipements_cuisine": "Évier, Plaques de cuisson, Hotte", "equipements_sanitaires": "Douche, Lavabo, WC séparé",
+        "travaux_depuis_dernier_bail": "Néant", "logement_vacant_18_mois": True, "premiere_echeance": 285.16,
     }
     row.update(changes)
     return row
@@ -43,7 +45,8 @@ ORGANISATION = {"legal_name": "SCI Essai", "address": "1 place du Test\n66000 Pe
 
 class BailCompletTests(unittest.TestCase):
     def test_bail_final_contient_les_clauses_protectrices(self):
-        pdf, validation, report, template = generate_lease_document(ligne_bail(autres_preneurs="Alex Durand"), ORGANISATION, [], "final")
+        pdf, validation, report, template = generate_lease_document(ligne_bail(autres_preneurs="Alex Durand", relation_preneurs="Concubins ou colocataires"),
+                                                                    ORGANISATION, [], "final")
         self.assertTrue(validation.valid, validation.errors)
         self.assertEqual(template.identifier, "bail_nu_2026")
         texte = texte_pdf(pdf).replace("\n", " ")
@@ -64,10 +67,17 @@ class BailCompletTests(unittest.TestCase):
         result = validate_lease(build_lease_data(ligne_bail(dpe="G"), ORGANISATION), "final")
         self.assertTrue(any("classé G" in error for error in result.errors))
 
-    def test_annexe_manquante_ne_bloque_pas(self):
+    def test_pieces_de_remise_des_cles_ne_bloquent_pas(self):
+        annexes = [AnnexData("État des lieux d'entrée", "manquante", nature="à la remise des clés"),
+                   AnnexData("Attestation d'assurance du locataire", "manquante", nature="à la remise des clés")]
+        pdf, validation, _, _ = generate_lease_document(ligne_bail(), ORGANISATION, annexes, "final")
+        self.assertIsNotNone(pdf, validation.errors)
+        self.assertTrue(any("remise des clés" in info for info in validation.infos))
+
+    def test_annexe_obligatoire_manquante_bloque_le_final(self):
         pdf, validation, _, _ = generate_lease_document(ligne_bail(), ORGANISATION, [AnnexData("État des risques (ERP)", "manquante")], "final")
-        self.assertIsNotNone(pdf)
-        self.assertTrue(any("ERP" in warning for warning in validation.warnings))
+        self.assertIsNone(pdf)
+        self.assertTrue(any("ERP" in error for error in validation.errors))
 
     def test_bail_ancien_reste_editable(self):
         self.assertEqual(legal_template_for(date(2014, 3, 1)).identifier, "bail_nu_2015")

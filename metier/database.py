@@ -140,6 +140,16 @@ COLONNES_CONTRAT = [
     ("baux", "servitude_residence_principale", "BOOLEAN NOT NULL DEFAULT FALSE"),
     ("baux", "loyer_precedent", "DECIMAL(10,2) NULL"),
     ("baux", "date_loyer_precedent", "DATE NULL"),
+    # Consolidation juridique du bail (12/12/2026)
+    ("baux", "relation_preneurs", "VARCHAR(40) NULL"),
+    ("baux", "statut_locataire", "VARCHAR(40) NULL"),
+    ("baux", "assurance_loyers_impayes", "BOOLEAN NOT NULL DEFAULT FALSE"),
+    ("baux", "logement_vacant_18_mois", "BOOLEAN NULL"),
+    ("baux", "date_revision_precedent", "DATE NULL"),
+    ("biens", "equipements_cuisine", "TEXT NULL"),
+    ("biens", "equipements_sanitaires", "TEXT NULL"),
+    ("biens", "parties_communes", "TEXT NULL"),
+    ("biens", "permis_de_louer", "VARCHAR(40) NULL"),
     ("documents_locatifs", "date_expiration", "DATE NULL"),
     ("documents_locatifs", "notes", "VARCHAR(255) NULL"),
 ]
@@ -417,15 +427,33 @@ def initialise_database() -> None:
         _migrer_caf_vers_previsions(conn)
         _migrer_ventilation_echeances(conn)
         conn.execute(text("""INSERT IGNORE INTO indices_irl (zone_irl,annee,trimestre,valeur,date_publication,source) VALUES
-            ('Métropole',2024,1,143.46,'2024-04-12','INSEE'), ('Métropole',2024,2,145.17,'2024-07-12','INSEE'),
-            ('Métropole',2024,3,144.51,'2024-10-15','INSEE'), ('Métropole',2024,4,144.64,'2025-01-15','INSEE'),
-            ('Métropole',2025,1,145.47,'2025-04-15','INSEE'), ('Métropole',2025,2,146.68,'2025-07-11','INSEE'),
-            ('Métropole',2025,3,145.77,'2025-10-15','INSEE'), ('Métropole',2025,4,145.78,'2026-01-15','INSEE'),
-            ('Métropole',2026,1,146.60,'2026-04-15','INSEE'), ('Corse',2026,1,142.38,'2026-04-15','INSEE'),
+            ('Métropole',2024,1,143.46,'2024-06-01','INSEE'), ('Métropole',2024,2,145.17,'2024-07-18','INSEE'),
+            ('Métropole',2024,3,144.51,'2024-10-16','INSEE'), ('Métropole',2024,4,144.64,'2025-01-16','INSEE'),
+            ('Métropole',2025,1,145.47,'2025-04-16','INSEE'), ('Métropole',2025,2,146.68,'2025-07-13','INSEE'),
+            ('Métropole',2025,3,145.77,'2025-10-17','INSEE'), ('Métropole',2025,4,145.78,'2026-01-16','INSEE'),
+            ('Métropole',2026,1,146.60,'2026-04-16','INSEE'), ('Corse',2026,1,142.38,'2026-04-15','INSEE'),
             ('Outre-mer',2026,1,143.78,'2026-04-15','INSEE'),
             ('Métropole',2026,2,148.37,'2026-07-12','INSEE'), ('Métropole',2026,3,148.06,'2026-10-16','INSEE'),
             ('Corse',2025,3,141.58,'2025-10-16','INSEE'), ('Corse',2026,3,143.80,'2026-10-16','INSEE'),
             ('Outre-mer',2025,3,142.97,'2025-10-16','INSEE'), ('Outre-mer',2026,3,145.21,'2026-10-16','INSEE')"""))
+        _aligner_publications_irl_jo(conn)
+
+
+# Dates de publication au Journal officiel des IRL métropolitains amorcés (tableau ANIL de l'IRL, relevé le 12/12/2026).
+# Seules les lignes portant encore l'ancienne date d'amorçage sont corrigées : un import INSEE (DATE_JO) reste prioritaire.
+_PUBLICATIONS_IRL_JO = [
+    (2024, 1, "2024-04-12", "2024-06-01"), (2024, 2, "2024-07-12", "2024-07-18"), (2024, 3, "2024-10-15", "2024-10-16"),
+    (2024, 4, "2025-01-15", "2025-01-16"), (2025, 1, "2025-04-15", "2025-04-16"), (2025, 2, "2025-07-11", "2025-07-13"),
+    (2025, 3, "2025-10-15", "2025-10-17"), (2025, 4, "2026-01-15", "2026-01-16"), (2026, 1, "2026-04-15", "2026-04-16"),
+]
+
+
+def _aligner_publications_irl_jo(conn) -> None:
+    for annee, trimestre, ancienne, jo in _PUBLICATIONS_IRL_JO:
+        conn.execute(text(
+            """UPDATE indices_irl SET date_publication=:jo WHERE zone_irl='Métropole' AND annee=:annee
+               AND trimestre=:trimestre AND date_publication=:ancienne"""
+        ), {"jo": jo, "annee": annee, "trimestre": trimestre, "ancienne": ancienne})
 
 
 def query(sql: str, params: dict | None = None) -> pd.DataFrame:
@@ -554,7 +582,7 @@ def creer_echeances_locatives(reference_date: date | None = None) -> int:
 
 def property_options(active_only: bool = False) -> pd.DataFrame:
     clause = "WHERE actif = TRUE" if active_only else ""
-    return query(f"SELECT id, nom AS name, type_bien AS property_type, adresse AS address, etage AS floor, dpe, loyer_base AS base_rent, identifiant_fiscal, type_habitat, regime_juridique, periode_construction, parties_annexes, equipements, chauffage, eau_chaude, acces_communication, destination_locative, numero_voie, voie, complement_adresse, batiment, escalier, porte_lot, depenses_energie_min, depenses_energie_max, annee_reference_energie, code_postal AS postal_code, ville AS city, nombre_pieces AS rooms, surface, notes, actif AS active FROM biens {clause} ORDER BY nom")
+    return query(f"SELECT id, nom AS name, type_bien AS property_type, adresse AS address, etage AS floor, dpe, loyer_base AS base_rent, identifiant_fiscal, type_habitat, regime_juridique, periode_construction, parties_annexes, equipements, equipements_cuisine, equipements_sanitaires, parties_communes, permis_de_louer, chauffage, eau_chaude, acces_communication, destination_locative, numero_voie, voie, complement_adresse, batiment, escalier, porte_lot, depenses_energie_min, depenses_energie_max, annee_reference_energie, code_postal AS postal_code, ville AS city, nombre_pieces AS rooms, surface, notes, actif AS active FROM biens {clause} ORDER BY nom")
 
 
 def tenant_options(active_only: bool = False) -> pd.DataFrame:
@@ -875,12 +903,14 @@ _SELECT_BAIL = """SELECT l.id, l.locataire_id, l.bien_id, l.actif AS active, l.d
                   l.date_revision_loyer, l.date_dernier_renouvellement, l.zone_irl, l.indice_irl_reference,
                   l.periode_irl_reference, l.lieu_signature, l.mode_paiement, l.autres_preneurs, l.travaux_depuis_dernier_bail,
                   l.garantie_type, l.garant, l.servitude_residence_principale, l.loyer_precedent, l.date_loyer_precedent,
+                  l.relation_preneurs, l.statut_locataire, l.assurance_loyers_impayes, l.logement_vacant_18_mois, l.date_revision_precedent,
                   l.reference_caf, l.notes, p.dpe, p.type_bien AS property_type,
                   p.nom AS property_name, p.adresse AS address, p.etage AS floor, p.code_postal AS postal_code,
                   p.ville AS city, p.numero_voie, p.voie, p.complement_adresse, p.batiment, p.escalier, p.porte_lot,
                   p.surface, p.nombre_pieces AS rooms, p.identifiant_fiscal, p.type_habitat,
                   p.regime_juridique, p.periode_construction, p.parties_annexes, p.equipements, p.chauffage,
                   p.eau_chaude, p.acces_communication, p.destination_locative, p.depenses_energie_min, p.depenses_energie_max, p.annee_reference_energie,
+                  p.equipements_cuisine, p.equipements_sanitaires, p.parties_communes, p.permis_de_louer,
                   t.prenom AS first_name, t.nom AS last_name, t.email, t.telephone AS phone,
                   """ + _sql_caf_prevue("l", ":month") + """ AS caf_monthly_amount,
                   (l.loyer_mensuel + l.charges_mensuelles) AS due_amount
@@ -896,21 +926,42 @@ def tous_les_baux() -> pd.DataFrame:
     return query(_SELECT_BAIL + " ORDER BY l.actif DESC, p.nom, l.date_debut DESC", {"month": first_day(date.today())})
 
 
+def _plus_mois(jour: date, mois: int) -> date:
+    annee, rang = divmod(jour.month - 1 + mois, 12)
+    from calendar import monthrange
+    return date(jour.year + annee, rang + 1, min(jour.day, monthrange(jour.year + annee, rang + 1)[1]))
+
+
+def situation_precedent_locataire(bien_id: int, bail_id: int, signature: date) -> dict:
+    """Précédent locataire du logement d'après l'historique des baux (article 3 de la loi du 6 juillet 1989).
+
+    Renvoie ``etat`` : « précédent » (parti moins de dix-huit mois avant la signature), « vacant » (parti depuis
+    plus de dix-huit mois) ou « inconnu » (aucun bail antérieur enregistré), avec le dernier loyer, la date
+    du dernier versement, la date de la dernière révision appliquée et la date de fin du bail précédent.
+    """
+    data = query(
+        """SELECT b.id, b.loyer_mensuel AS loyer, b.date_debut, b.date_fin,
+                  (SELECT MAX(p.date_paiement) FROM paiements p WHERE p.bail_id=b.id AND p.montant > 0) AS dernier_versement,
+                  (SELECT MAX(r.date_effet) FROM revisions_loyer r WHERE r.bail_id=b.id AND r.statut='Appliquée') AS derniere_revision
+           FROM baux b WHERE b.bien_id=:bien_id AND b.id<>:bail_id AND b.date_debut < :signature
+           ORDER BY COALESCE(b.date_fin, b.date_debut) DESC, b.id DESC LIMIT 1""",
+        {"bien_id": int(bien_id), "bail_id": int(bail_id), "signature": signature})
+    if data.empty:
+        return {"etat": "inconnu"}
+    row = data.iloc[0]
+    def jour(valeur):
+        return None if valeur is None or pd.isna(valeur) else pd.Timestamp(valeur).date()
+    fin = jour(row.date_fin)
+    if fin is not None and _plus_mois(fin, 18) < signature:
+        return {"etat": "vacant", "fin": fin}
+    return {"etat": "précédent", "loyer": float(row.loyer), "date": jour(row.dernier_versement),
+            "revision": jour(row.derniere_revision), "fin": fin}
+
+
 def loyer_du_precedent_locataire(bien_id: int, bail_id: int, signature: date) -> dict | None:
     """Dernier loyer du locataire précédent s'il est parti moins de 18 mois avant la signature."""
-    data = query(
-        """SELECT b.loyer_mensuel AS loyer, b.date_fin,
-                  (SELECT MAX(p.date_paiement) FROM paiements p WHERE p.bail_id=b.id AND p.montant > 0) AS dernier_versement
-           FROM baux b WHERE b.bien_id=:bien_id AND b.id<>:bail_id AND b.date_fin IS NOT NULL AND b.date_fin <= :signature
-           ORDER BY b.date_fin DESC LIMIT 1""", {"bien_id": bien_id, "bail_id": bail_id, "signature": signature})
-    if data.empty:
-        return None
-    row = data.iloc[0]
-    fin = row.date_fin if isinstance(row.date_fin, date) else pd.Timestamp(row.date_fin).date()
-    if (signature - fin).days > 548:  # dix-huit mois
-        return None
-    versement = row.dernier_versement
-    return {"loyer": float(row.loyer), "date": None if versement is None or pd.isna(versement) else pd.Timestamp(versement).date(), "fin": fin}
+    situation = situation_precedent_locataire(bien_id, bail_id, signature)
+    return situation if situation["etat"] == "précédent" else None
 
 
 def modifier_contrat_bail(bail_id: int, details: dict) -> None:
@@ -922,9 +973,13 @@ def modifier_contrat_bail(bail_id: int, details: dict) -> None:
                   loyer_precedent=:loyer_precedent, date_loyer_precedent=:date_loyer_precedent,
                   conditions_particulieres=:conditions_particulieres, terme_paiement=:terme_paiement,
                   date_revision_loyer=:date_revision_loyer, indice_irl_reference=:indice_irl_reference,
-                  periode_irl_reference=:periode_irl_reference, clause_revision_loyer=TRUE
+                  periode_irl_reference=:periode_irl_reference, clause_revision_loyer=TRUE,
+                  relation_preneurs=:relation_preneurs, statut_locataire=:statut_locataire,
+                  assurance_loyers_impayes=:assurance_loyers_impayes, logement_vacant_18_mois=:logement_vacant_18_mois,
+                  date_revision_precedent=:date_revision_precedent
            WHERE id=:id""",
-        {**details, "id": int(bail_id)},
+        {"relation_preneurs": None, "statut_locataire": None, "assurance_loyers_impayes": False,
+         "logement_vacant_18_mois": None, "date_revision_precedent": None, **details, "id": int(bail_id)},
     )
 
 
@@ -1223,6 +1278,25 @@ def archiver_bail_final(bail_id: int, version_juridique: str, mode: str, hash_co
            VALUES (:bail_id,:version,:mode,:hash,:pdf,:report)""",
         {"bail_id": bail_id, "version": version_juridique, "mode": mode, "hash": hash_contenu, "pdf": pdf, "report": str(rapport)},
     )
+
+
+def archives_du_bail(bail_id: int) -> pd.DataFrame:
+    """Versions du bail archivées (PDF exact remis à la signature, empreinte et version juridique)."""
+    return query("""SELECT id, version_juridique, mode_generation, hash_contenu, genere_le FROM archives_baux
+                    WHERE bail_id=:bail_id ORDER BY genere_le DESC, id DESC""", {"bail_id": int(bail_id)})
+
+
+def pdf_archive_bail(archive_id: int) -> bytes | None:
+    return scalar("SELECT pdf FROM archives_baux WHERE id=:id", {"id": int(archive_id)})
+
+
+def modifier_equipements_bien(bien_id: int, cuisine: str | None, sanitaires: str | None, parties_communes: str | None,
+                              permis_de_louer: str | None) -> None:
+    """Description détaillée des équipements (rubrique II du contrat type) et régime du permis de louer."""
+    execute("""UPDATE biens SET equipements_cuisine=:cuisine, equipements_sanitaires=:sanitaires,
+                      parties_communes=:parties_communes, permis_de_louer=:permis WHERE id=:id""",
+            {"id": int(bien_id), "cuisine": cuisine, "sanitaires": sanitaires, "parties_communes": parties_communes,
+             "permis": permis_de_louer})
 
 
 def enregistrer_document_locatif(bail_id: int, locataire_id: int, type_document: str,

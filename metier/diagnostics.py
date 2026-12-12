@@ -32,11 +32,12 @@ BRUIT = "Bruit (aérodromes)"
 SURFACE = "Surface habitable"
 COPROPRIETE = "Règlement de copropriété (extrait)"
 AUTORISATION = "Autorisation de mise en location"
+REGLEMENT_INTERIEUR = "Règlement intérieur de l'immeuble"
 NOTICE = "Notice d'information"
 VETUSTE = "Grille de vétusté"
 AUTRE = "Autre"
 
-TYPES_DOCUMENTS_BIEN = [DPE, PLOMB, ELECTRICITE, GAZ, ERP, AMIANTE, BRUIT, SURFACE, COPROPRIETE, AUTORISATION, AUTRE]
+TYPES_DOCUMENTS_BIEN = [DPE, PLOMB, ELECTRICITE, GAZ, ERP, AMIANTE, BRUIT, SURFACE, COPROPRIETE, AUTORISATION, REGLEMENT_INTERIEUR, AUTRE]
 TYPES_DOCUMENTS_COMMUNS = [NOTICE, VETUSTE, AUTRE]
 
 BAIL_SIGNE = "Bail signé"
@@ -110,6 +111,17 @@ def statut_validite(date_expiration, reference: date, alerte_jours: int = 60) ->
     return "Valide"
 
 
+# Nature d'une pièce au regard du bail :
+# - à annexer : jointe au contrat et remise au locataire à la signature ;
+# - à la remise des clés : établie (état des lieux) ou recueillie (assurance) lors de l'entrée dans les lieux ;
+# - à tenir à disposition : communiquée au locataire sur demande (amiante, parties privatives).
+ANNEXER = "à annexer"
+REMISE_CLES = "à la remise des clés"
+DISPOSITION = "à tenir à disposition"
+
+PERMIS_DE_LOUER = ["Non concerné", "Déclaration de mise en location", "Autorisation préalable de mise en location"]
+
+
 @dataclass(frozen=True)
 class AnnexeAttendue:
     nom: str
@@ -117,6 +129,7 @@ class AnnexeAttendue:
     types_document: tuple[str, ...]
     requise: bool
     raison: str
+    nature: str = ANNEXER
 
 
 def _texte(value) -> str:
@@ -131,9 +144,11 @@ def annexes_attendues(bien, garantie_type: str = "") -> list[AnnexeAttendue]:
     avant_1949 = periode in ("Avant 1949", "", "À compléter")
     avant_1997 = periode in ("Avant 1949", "1949 à 1974", "1975 à 1989", "1990 à 2005", "", "À compléter")
     caution = garantie_type.startswith("Caution")
+    permis = _texte(bien.get("permis_de_louer"))
+    permis_requis = permis in PERMIS_DE_LOUER[1:]
     return [
         AnnexeAttendue("Notice d'information", "commun", (NOTICE,), True, "Arrêté du 29 mai 2015 : à joindre à tout bail."),
-        AnnexeAttendue("État des lieux d'entrée", "bail", (EDL_ENTREE,), True, "Établi contradictoirement à la remise des clés."),
+        AnnexeAttendue("État des lieux d'entrée", "bail", (EDL_ENTREE,), True, "Établi contradictoirement à la remise des clés.", REMISE_CLES),
         AnnexeAttendue("Diagnostic de performance énergétique (DPE)", "bien", (DPE,), True, "Obligatoire pour toute location."),
         AnnexeAttendue("Constat de risque d'exposition au plomb (CREP)", "bien", (PLOMB,), avant_1949,
                        "Logement construit avant 1949." if avant_1949 else "Logement construit après 1949."),
@@ -143,13 +158,17 @@ def annexes_attendues(bien, garantie_type: str = "") -> list[AnnexeAttendue]:
         AnnexeAttendue("État des risques (ERP)", "bien", (ERP,), True,
                        "Moins de 6 mois à la signature, si la commune est exposée à un risque réglementé (Géorisques)."),
         AnnexeAttendue("Informations amiante (DAPP)", "bien", (AMIANTE,), False,
-                       "À tenir à disposition (permis de construire avant le 1er juillet 1997)." if avant_1997 else "Logement récent."),
+                       "À tenir à disposition (permis de construire avant le 1er juillet 1997)." if avant_1997 else "Logement récent.", DISPOSITION),
         AnnexeAttendue("Diagnostic bruit", "bien", (BRUIT,), False, "Seulement en zone de bruit d'un aérodrome."),
         AnnexeAttendue("Extrait du règlement de copropriété", "bien", (COPROPRIETE,), regime == "Copropriété",
                        "Logement en copropriété." if regime == "Copropriété" else "Pas de copropriété."),
-        AnnexeAttendue("Attestation d'assurance du locataire", "bail", (ASSURANCE,), True, "Remise au plus tard avec les clés, puis chaque année."),
+        AnnexeAttendue("Attestation d'assurance du locataire", "bail", (ASSURANCE,), True, "Remise au plus tard avec les clés, puis chaque année.",
+                       REMISE_CLES),
         AnnexeAttendue("Acte de cautionnement", "bail", (CAUTION,), caution, "Garant personne physique." if caution else "Pas de caution."),
-        AnnexeAttendue("Autorisation de mise en location", "bien", (AUTORISATION,), False, "Si la commune impose le permis de louer."),
+        AnnexeAttendue("Autorisation ou récépissé de déclaration de mise en location", "bien", (AUTORISATION,), permis_requis,
+                       f"Commune soumise au permis de louer ({permis.lower()})." if permis_requis else "Commune non soumise au permis de louer."),
+        AnnexeAttendue("Règlement intérieur de l'immeuble", "bien", (REGLEMENT_INTERIEUR,), False,
+                       "Facultatif : à annexer et faire signer s'il existe (Appartements → Documents du logement)."),
         AnnexeAttendue("Grille de vétusté", "commun", (VETUSTE,), False, "Facultative, recommandée pour les retenues sur dépôt."),
     ]
 
@@ -177,7 +196,7 @@ def statut_annexes(attendues: list[AnnexeAttendue], documents: pd.DataFrame, cho
         else:
             statut = "manquante" if annexe.requise else "non applicable"
         lignes.append({
-            "annexe": annexe.nom, "statut": statut, "requise": annexe.requise, "raison": annexe.raison,
+            "annexe": annexe.nom, "statut": statut, "requise": annexe.requise, "raison": annexe.raison, "nature": annexe.nature,
             "fichier": None if document is None else document.nom_fichier,
             "chemin": None if document is None else document.chemin_fichier,
             "expiration": None if document is None else document.date_expiration,

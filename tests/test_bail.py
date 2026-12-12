@@ -17,6 +17,8 @@ def base_row():
         "deposit": 500, "premiere_echeance": 520, "periode_premiere_echeance": "juillet 2026",
         "periode_irl_reference": "T1 2026", "indice_irl_reference": 146.60,
         "date_revision_loyer": date(2026, 7, 1), "first_name": "Jean", "last_name": "Dupont",
+        "chauffage": "Individuel électrique", "eau_chaude": "Individuelle électrique", "equipements_cuisine": "Évier, Plaques de cuisson",
+        "equipements_sanitaires": "Douche, Lavabo, WC séparé", "travaux_depuis_dernier_bail": "Néant", "logement_vacant_18_mois": True,
     }
 
 

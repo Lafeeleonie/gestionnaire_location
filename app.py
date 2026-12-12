@@ -21,16 +21,18 @@ from metier.database import (
     assurances_des_baux_actifs, choix_annexes_bail, documents_bien, documents_bien_actuels, documents_du_bail, enregistrer_document_bien,
     importer_indices_irl, indice_irl_publie_au, loyer_du_precedent_locataire, modifier_contrat_bail, modifier_document_bien, supprimer_document_bien,
     supprimer_document_locatif, tous_les_baux,
-    archiver_bail_final, marquer_lettre_preparee, organisation, property_options, query, sauvegarder_annexe_bail, sauvegarder_organisation, scalar, terminer_bail, tenant_options, enregistrer_document_locataire, enregistrer_document_locatif, documents_du_locataire, enregistrer_releve_bancaire, releves_bancaires_enregistres,
+    archiver_bail_final, archives_du_bail, pdf_archive_bail, modifier_equipements_bien, situation_precedent_locataire, marquer_lettre_preparee, organisation, property_options, query, sauvegarder_annexe_bail, sauvegarder_organisation, scalar, terminer_bail, tenant_options, enregistrer_document_locataire, enregistrer_document_locatif, documents_du_locataire, enregistrer_releve_bancaire, releves_bancaires_enregistres,
 )
-from metier.bail import GARANTIES, MODES_PAIEMENT, AnnexData, build_lease_data, calculer_premiere_echeance_prorata, format_address, generate_lease_document
+from metier.bail import (FORMES_BAILLEUR, GARANTIES, MODES_PAIEMENT, RELATIONS_PRENEURS, STATUTS_LOCATAIRE, AnnexData, LandlordData, build_lease_data,
+                         calculer_premiere_echeance_prorata, format_address, generate_lease_document, landlord_identity)
 from metier.alertes import alertes_caf, alertes_depots, alertes_documents, alertes_fins_de_bail, alertes_impayes, alertes_revisions
 from metier.authentification import NOM_COOKIE_SESSION, LimiteurTentatives, creer_jeton_souvenir, jeton_session_valide
-from metier.diagnostics import (AIDE_VALIDITE, ASSURANCE, DPE, ERP, URL_ETAT_DES_RISQUES, TYPES_DOCUMENTS_BAIL, TYPES_DOCUMENTS_BIEN, TYPES_DOCUMENTS_COMMUNS,
+from metier.diagnostics import (AIDE_VALIDITE, ASSURANCE, DPE, ERP, PERMIS_DE_LOUER, REGLEMENT_INTERIEUR, URL_ETAT_DES_RISQUES, TYPES_DOCUMENTS_BAIL, TYPES_DOCUMENTS_BIEN, TYPES_DOCUMENTS_COMMUNS,
                                 annexes_attendues, date_expiration_document, statut_annexes, statut_validite)
 from metier.documents import (assembler_pdf, chemin_document, chemin_relatif, deplacer_document_bien, effacer_document, lire_document,
                               sauvegarder_document_bien,
                               sauvegarder_document_locatif, sauvegarder_releve_bancaire)
+from metier.reglement_interieur import DonneesReglement, generer_reglement_interieur
 from metier.etat_des_lieux import TYPES_PIECES, DonneesEtatDesLieux, Piece, compteurs_par_defaut, generer_etat_des_lieux, pieces_par_defaut
 from metier.irl_insee import SERIES_IRL, telecharger_indices
 from metier.quittances import make_receipt, make_revision_letter
@@ -717,7 +719,46 @@ def properties() -> None:
                                 st.success("Bien mis à jour.")
                                 st.rerun()
 
+                        equipements_du_logement(row)
                         st.caption("Le DPE et les autres diagnostics se déposent dans l'onglet « Documents du logement ».")
+
+
+EQUIPEMENTS_CUISINE = ["Évier", "Plaques de cuisson", "Four", "Four à micro-ondes", "Hotte", "Réfrigérateur", "Congélateur",
+                       "Lave-vaisselle", "Placards de rangement", "Plan de travail", "Arrivée et évacuation pour lave-linge"]
+EQUIPEMENTS_SANITAIRES = ["Douche", "Baignoire", "Lavabo", "WC séparé", "WC dans la salle d'eau", "Chauffe-eau électrique",
+                          "Sèche-serviettes", "Ventilation mécanique (VMC)", "Meuble vasque", "Miroir"]
+
+
+def _liste_et_precisions(texte: str, catalogue: list[str]) -> tuple[list[str], str]:
+    liste, _, precisions = (texte or "").partition(" ; ")
+    choisis = [element.strip() for element in liste.split(",") if element.strip()]
+    hors_catalogue = [element for element in choisis if element not in catalogue]
+    return [element for element in choisis if element in catalogue], " ; ".join(part for part in (", ".join(hors_catalogue), precisions) if part)
+
+
+def equipements_du_logement(row) -> None:
+    """Description détaillée des équipements (rubrique II du contrat type), parties communes et permis de louer."""
+    with st.form(f"property_equipment_{int(row['id'])}"):
+        st.markdown("**Équipements détaillés et permis de louer** (repris dans le bail)")
+        cuisine_liste, cuisine_plus = _liste_et_precisions(texte_ou_vide(row.get("equipements_cuisine")), EQUIPEMENTS_CUISINE)
+        sanitaires_liste, sanitaires_plus = _liste_et_precisions(texte_ou_vide(row.get("equipements_sanitaires")), EQUIPEMENTS_SANITAIRES)
+        e1, e2 = st.columns(2)
+        cuisine = e1.multiselect("Cuisine", EQUIPEMENTS_CUISINE, default=cuisine_liste)
+        cuisine_precisions = e1.text_input("Précisions cuisine", value=cuisine_plus, placeholder="Ex. plaques vitrocéramiques 2 feux")
+        sanitaires = e2.multiselect("Sanitaires", EQUIPEMENTS_SANITAIRES, default=sanitaires_liste)
+        sanitaires_precisions = e2.text_input("Précisions sanitaires", value=sanitaires_plus, placeholder="Ex. ballon d'eau chaude 100 L")
+        communes = st.text_area("Parties et équipements communs", value=texte_ou_vide(row.get("parties_communes")),
+                                placeholder="Ex. entrée, escalier, local poubelles, boîte aux lettres. Vide = texte standard selon le type d'habitat.")
+        permis_actuel = texte_ou_vide(row.get("permis_de_louer"))
+        permis = st.selectbox("Permis de louer (commune)", PERMIS_DE_LOUER, index=PERMIS_DE_LOUER.index(permis_actuel) if permis_actuel in PERMIS_DE_LOUER else 0,
+                              help="Si la commune impose une déclaration ou une autorisation préalable de mise en location, sa copie est annexée au bail.")
+        if st.form_submit_button("Enregistrer les équipements"):
+            def composer(liste, precisions):
+                return " ; ".join(part for part in (", ".join(liste), precisions.strip()) if part) or None
+            modifier_equipements_bien(int(row["id"]), composer(cuisine, cuisine_precisions), composer(sanitaires, sanitaires_precisions),
+                                      communes.strip() or None, permis)
+            st.success("Équipements enregistrés : ils figurent dans le prochain bail généré.")
+            st.rerun()
 
 
 def lien_etat_des_risques(bien=None) -> None:
@@ -781,6 +822,8 @@ def documents_logement(existing: pd.DataFrame) -> None:
                     st.session_state["property_document_message"] = f"{type_document} enregistré" + (
                         f", valable jusqu'au {expiration.strftime('%d/%m/%Y')}." if expiration else " (sans limite de validité).")
                     st.rerun()
+    if bien_id is not None:
+        reglement_interieur_logement(bien, existing, nom_bien)
     message = st.session_state.pop("property_document_message", None)
     if message:
         st.success(message)
@@ -805,6 +848,46 @@ def documents_logement(existing: pd.DataFrame) -> None:
             modifier_document_logement(document, options)
         if c4.button("Supprimer", key=f"property_document_delete_{document.id}"):
             effacer_document(supprimer_document_bien(int(document.id)))
+            st.rerun()
+
+
+def reglement_interieur_logement(bien, existing: pd.DataFrame, nom_bien: str) -> None:
+    """Génère le règlement intérieur de l'immeuble et l'enregistre pour ce logement et, au choix, les autres logements de l'immeuble."""
+    with st.expander("Générer le règlement intérieur de l'immeuble"):
+        details = organisation()
+        adresse = ", ".join(part for part in (" ".join(p for p in (texte_ou_vide(bien.get("numero_voie")).strip(), texte_ou_vide(bien.get("voie"))) if p)
+                                                  or texte_ou_vide(bien.get("address")),
+                                              " ".join(p for p in (texte_ou_vide(bien.get("postal_code")), texte_ou_vide(bien.get("city"))) if p)) if part)
+        meme_immeuble = existing[(existing.id != bien.id) & (existing.city == bien.get("city"))
+                                 & (existing.voie.fillna("").str.strip().str.lower() == texte_ou_vide(bien.get("voie")).strip().lower())]
+        with st.form(f"house_rules_{int(bien.id)}"):
+            adresse_immeuble = st.text_input("Adresse de l'immeuble", value=adresse)
+            r1, r2, r3, r4 = st.columns(4)
+            communes = r1.checkbox("Parties communes", value=texte_ou_vide(bien.get("type_habitat")) == "Immeuble collectif")
+            exterieurs = r2.checkbox("Balcons, terrasse, cour ou jardin", value=bool(texte_ou_vide(bien.get("parties_annexes"))))
+            caves = r3.checkbox("Caves ou celliers")
+            stationnement = r4.checkbox("Stationnement")
+            dechets = st.text_input("Gestion des déchets", placeholder="Ex. conteneurs individuels sortis la veille de la collecte")
+            contact = st.text_input("Contact du bailleur pour les incidents", value=" — ".join(v for v in (details.get("phone") or "", details.get("email") or "") if v))
+            consignes = st.text_area("Consignes particulières à l'immeuble", placeholder="Facultatif. Aucune amende ni pénalité : elles sont interdites.")
+            autres = st.multiselect("Enregistrer aussi pour", meme_immeuble.id.tolist(), default=meme_immeuble.id.tolist(),
+                                    format_func=lambda value: existing.loc[existing.id == value, "name"].iloc[0],
+                                    help="Logements de la même rue et de la même ville : le règlement vaut pour tout l'immeuble.")
+            generer = st.form_submit_button("Générer et enregistrer le règlement intérieur", type="primary")
+        if generer:
+            pdf = generer_reglement_interieur(DonneesReglement(
+                bailleur=landlord_identity(LandlordData(texte_ou_vide(details.get("legal_name")), "", texte_ou_vide(details.get("legal_form")), ""))
+                or "Le bailleur",
+                adresse_immeuble=adresse_immeuble, contact=contact, parties_communes=communes, exterieurs=exterieurs, caves=caves,
+                stationnement=stationnement, gestion_dechets=dechets.strip(), consignes_particulieres=consignes.strip()))
+            nom = f"reglement_interieur_{date.today().isoformat()}.pdf"
+            for cible in [int(bien.id)] + [int(valeur) for valeur in autres]:
+                nom_cible = existing.loc[existing.id == cible, "name"].iloc[0]
+                chemin = sauvegarder_document_bien(cible, nom_cible, REGLEMENT_INTERIEUR, nom, pdf, date.today().isoformat())
+                enregistrer_document_bien(cible, REGLEMENT_INTERIEUR, nom, chemin_relatif(chemin), "application/pdf", len(pdf), date.today(), None,
+                                          "Généré par l'application")
+            st.session_state["property_document_message"] = (f"Règlement intérieur enregistré pour {1 + len(autres)} logement(s) : "
+                                                             "il sera annexé aux prochains baux. Faites-le signer avec le bail.")
             st.rerun()
 
 
@@ -1239,6 +1322,23 @@ def annexes_du_contrat(bail, signature: date) -> list[dict]:
     return statut_annexes(attendues, documents, choix_annexes_bail(int(bail.id)), signature)
 
 
+def contexte_du_bail(bail, signature: date) -> dict:
+    """Ligne du bail complétée par l'historique (précédent locataire) et le dernier IRL publié à la signature."""
+    ligne = bail.to_dict()
+    situation = situation_precedent_locataire(int(bail.bien_id), int(bail.id), signature)
+    ligne.update({"precedent_etat": situation["etat"], "precedent_loyer": situation.get("loyer"), "precedent_date": situation.get("date"),
+                  "precedent_revision": situation.get("revision"), "precedent_fin": situation.get("fin")})
+    publie = indice_irl_publie_au(bail.zone_irl, signature)
+    if publie:
+        ligne.update({"irl_publie_periode": f"T{int(publie['trimestre'])} {int(publie['annee'])}", "irl_publie_valeur": float(publie["valeur"])})
+    return ligne
+
+
+def annexes_pour_bail(lignes: list[dict]) -> list[AnnexData]:
+    return [AnnexData(ligne["annexe"], ligne["statut"], ligne["expiration"], ligne["fichier"] or "", ligne["nature"], bool(ligne["requise"]))
+            for ligne in lignes if ligne["statut"] != "non applicable"]
+
+
 def index_ou_zero(options: list, value) -> int:
     return options.index(value) if value in options else 0
 
@@ -1273,7 +1373,7 @@ def contrat_et_documents() -> None:
         if not reference:
             publie = indice_irl_publie_au(bail.zone_irl, signature)
             reference = f"T{publie['trimestre']} {publie['annee']}" if publie else ""
-        suggestion = loyer_du_precedent_locataire(int(bail.bien_id), int(bail.id), signature)
+        situation = situation_precedent_locataire(int(bail.bien_id), int(bail.id), signature)
         with st.form(f"contract_clauses_{bail_id}"):
             c1, c2, c3 = st.columns(3)
             date_signature = c1.date_input("Date de signature", value=signature, format="DD/MM/YYYY")
@@ -1286,8 +1386,19 @@ def contrat_et_documents() -> None:
             garant = st.text_input("Garant (nom et adresse) ou n° de visa Visale", value=texte_ou_vide(bail.garant))
             autres = st.text_area("Autres preneurs (un par ligne : Prénom Nom)", value=texte_ou_vide(bail.autres_preneurs),
                                   help="Conjoint, partenaire de PACS ou colocataire signataire : tous sont tenus solidairement.")
-            travaux = st.text_area("Travaux réalisés depuis le précédent locataire", value=texte_ou_vide(bail.travaux_depuis_dernier_bail),
-                                   placeholder="Nature et montant, ex. remplacement du chauffe-eau (850 €). Vide = néant.")
+            g1, g2, g3 = st.columns(3)
+            relation = g1.selectbox("Lien entre les preneurs", RELATIONS_PRENEURS, index=index_ou_zero(RELATIONS_PRENEURS, texte_ou_vide(bail.relation_preneurs)),
+                                    help="Adapte la clause de solidarité : époux (cotitulaires de plein droit), partenaires de PACS, colocation (article 8-1).")
+            statut_locataire = g2.selectbox("Situation du locataire", STATUTS_LOCATAIRE, index=index_ou_zero(STATUTS_LOCATAIRE, texte_ou_vide(bail.statut_locataire)),
+                                            help="Utile pour la caution : un bailleur personne morale ne peut exiger une caution personne physique "
+                                                 "que d'un étudiant non boursier (article 22-1).")
+            gli = g3.checkbox("Assurance loyers impayés souscrite", value=bool(nombre_ou_zero(bail.assurance_loyers_impayes)),
+                              help="Avec une assurance loyers impayés, aucune caution ne peut être demandée, sauf étudiant ou apprenti.")
+            travaux_actuels = texte_ou_vide(bail.travaux_depuis_dernier_bail)
+            aucun_travaux = st.checkbox("Aucuns travaux depuis le dernier bail (mention « Néant »)", value=travaux_actuels.lower() == "néant")
+            travaux = st.text_area("Travaux réalisés depuis le précédent locataire (nature et montant)",
+                                   value="" if travaux_actuels.lower() == "néant" else travaux_actuels,
+                                   placeholder="Ex. remplacement du chauffe-eau (850 €). Laisser vide si la case « Néant » est cochée.")
             st.markdown("**Loyer et révision**")
             r1, r2 = st.columns(2)
             date_revision = r1.date_input("Date annuelle de révision", value=en_date(bail.date_revision_loyer) if not pd.isna(bail.date_revision_loyer) else start, format="DD/MM/YYYY")
@@ -1295,13 +1406,27 @@ def contrat_et_documents() -> None:
             periode = r2.selectbox(f"IRL de référence ({bail.zone_irl})", periodes, index=index_ou_zero(periodes, reference),
                                    format_func=lambda value: f"{value} — {valeurs[value]:.2f}".replace(".", ","),
                                    help="Le dernier IRL publié à la date de signature du bail.") if periodes else None
-            p1, p2 = st.columns(2)
+            st.markdown("**Précédent locataire** (mention obligatoire s'il est parti moins de 18 mois avant la signature)")
+            if situation["etat"] == "précédent":
+                st.caption("D'après l'historique : précédent bail " + (f"terminé le {situation['fin'].strftime('%d/%m/%Y')}" if situation.get("fin") else "sans date de fin")
+                           + f", dernier loyer {euro(situation['loyer'])}" + (f", dernier versement le {situation['date'].strftime('%d/%m/%Y')}" if situation.get("date") else "")
+                           + (f", dernière révision le {situation['revision'].strftime('%d/%m/%Y')}" if situation.get("revision") else "")
+                           + ". Ces valeurs sont reprises automatiquement ; ne saisissez ci-dessous que pour les corriger.")
+            elif situation["etat"] == "vacant":
+                st.caption(f"D'après l'historique : le précédent bail s'est terminé le {situation['fin'].strftime('%d/%m/%Y')}, plus de 18 mois avant la signature : mention « sans objet ».")
+            else:
+                st.caption("Aucun bail antérieur n'est enregistré pour ce logement : indiquez le dernier loyer du précédent locataire, "
+                           "ou confirmez que le logement n'a pas été loué dans les 18 mois.")
+            p1, p2, p3 = st.columns(3)
             loyer_stocke = None if pd.isna(bail.loyer_precedent) else float(bail.loyer_precedent)
-            loyer_prec = p1.number_input("Dernier loyer du précédent locataire (€)", min_value=0.0, step=10.0,
-                                         value=loyer_stocke if loyer_stocke is not None else (suggestion["loyer"] if suggestion else 0.0),
-                                         help="Mention obligatoire si le précédent locataire est parti moins de 18 mois avant la signature. 0 = sans objet.")
+            loyer_prec = p1.number_input("Dernier loyer (correction, €)", min_value=0.0, step=10.0, value=loyer_stocke or 0.0,
+                                         help="0 = reprendre l'historique (ou sans objet).")
             date_stockee = None if pd.isna(bail.date_loyer_precedent) else en_date(bail.date_loyer_precedent)
-            date_prec = p2.date_input("Date de son dernier versement", value=date_stockee or (suggestion["date"] if suggestion else None), format="DD/MM/YYYY")
+            date_prec = p2.date_input("Date de son dernier versement", value=date_stockee, format="DD/MM/YYYY")
+            revision_stockee = None if pd.isna(bail.date_revision_precedent) else en_date(bail.date_revision_precedent)
+            revision_prec = p3.date_input("Date de sa dernière révision", value=revision_stockee, format="DD/MM/YYYY")
+            vacant = st.checkbox("Je confirme que le logement n'a pas été loué dans les 18 mois précédant la signature",
+                                 value=bool(nombre_ou_zero(bail.logement_vacant_18_mois)), disabled=situation["etat"] != "inconnu")
             z1, z2 = st.columns(2)
             zone_tendue = z1.checkbox("Logement situé en zone tendue", value=bool(nombre_ou_zero(bail.zone_tendue)),
                                       help="Préavis du locataire réduit à un mois ; hausse de loyer encadrée à la relocation.")
@@ -1312,15 +1437,16 @@ def contrat_et_documents() -> None:
             if st.form_submit_button("Enregistrer les clauses", type="primary"):
                 modifier_contrat_bail(int(bail_id), {
                     "date_signature": date_signature, "lieu_signature": lieu or None, "mode_paiement": mode_paiement, "autres_preneurs": autres or None,
-                    "travaux": travaux or None, "garantie_type": garantie, "garant": garant or None, "servitude": servitude, "zone_tendue": zone_tendue,
+                    "travaux": "Néant" if aucun_travaux else (travaux.strip() or None), "garantie_type": garantie, "garant": garant or None, "servitude": servitude, "zone_tendue": zone_tendue,
                     "loyer_precedent": loyer_prec or None, "date_loyer_precedent": date_prec if loyer_prec else None,
                     "conditions_particulieres": conditions or None, "terme_paiement": terme, "date_revision_loyer": date_revision,
                     "indice_irl_reference": valeurs[periode] if periode else None, "periode_irl_reference": periode,
+                    "relation_preneurs": relation, "statut_locataire": statut_locataire, "assurance_loyers_impayes": gli,
+                    "logement_vacant_18_mois": vacant if situation["etat"] == "inconnu" else None,
+                    "date_revision_precedent": revision_prec if loyer_prec else None,
                 })
                 st.session_state["contract_message"] = "Clauses enregistrées : elles figurent dans le prochain bail généré."
                 st.rerun()
-        if suggestion and loyer_stocke is None:
-            st.caption(f"Proposé d'après l'historique : dernier loyer du précédent locataire {euro(suggestion['loyer'])}, bail terminé le {suggestion['fin'].strftime('%d/%m/%Y')}.")
         st.caption("Le loyer, les charges et le dépôt se modifient dans « Modifier un bail » et « Révisions de loyer ».")
 
     elif section == sections[1]:
@@ -1329,7 +1455,8 @@ def contrat_et_documents() -> None:
                    "Appartements → Documents du logement ; la notice d'information dans les documents communs ; l'assurance et "
                    "l'état des lieux signé dans l'étape 5.")
         afficher_tableau(pd.DataFrame([{"Annexe": ligne["annexe"], "Statut": ICONES_ANNEXE.get(ligne["statut"], ligne["statut"]),
-                                        "Fichier": ligne["fichier"] or "", "Expire le": ligne["expiration"], "Règle": ligne["raison"]} for ligne in lignes]),
+                                        "Nature": ligne["nature"], "Fichier": ligne["fichier"] or "", "Expire le": ligne["expiration"],
+                                        "Règle": ligne["raison"]} for ligne in lignes]),
                          hide_index=True, width="stretch")
         if any(ligne["annexe"] == "État des risques (ERP)" and ligne["statut"] in ("manquante", "expirée") for ligne in lignes):
             st.markdown("**État des risques manquant ou trop ancien** : générez-le, puis déposez-le dans Appartements → Documents du logement.")
@@ -1355,14 +1482,21 @@ def contrat_et_documents() -> None:
         lignes = annexes_du_contrat(bail, signature)
         mode_label = st.radio("Version", ["Brouillon (à relire)", "Final (à signer)"], horizontal=True, key=f"lease_mode_{bail_id}")
         mode = "final" if mode_label.startswith("Final") else "brouillon"
-        annexes = [AnnexData(ligne["annexe"], ligne["statut"], ligne["expiration"], ligne["fichier"] or "") for ligne in lignes if ligne["statut"] != "non applicable"]
-        pdf, validation, report, template = generate_lease_document(bail, details_sci, annexes, mode)
-        for error in validation.errors:
-            st.error(error)
+        pdf, validation, report, template = generate_lease_document(contexte_du_bail(bail, signature), details_sci, annexes_pour_bail(lignes), mode)
+        bloquants = validation.blocking
+        if bloquants:
+            st.error(f"**Bloquant pour la version à signer ({len(bloquants)})** — le brouillon reste disponible et marqué « BROUILLON ».\n\n"
+                     + "\n".join(f"- {point}" for point in bloquants))
+        else:
+            st.success("Aucun point bloquant : la version à signer peut être éditée.")
         if validation.warnings:
-            with st.expander(f"Points à vérifier ({len(validation.warnings)})", expanded=mode == "final"):
+            with st.expander(f"À vérifier ({len(validation.warnings)})", expanded=True):
                 for warning in validation.warnings:
                     st.markdown(f"- {warning}")
+        if validation.infos:
+            with st.expander(f"Informations ({len(validation.infos)})"):
+                for info in validation.infos:
+                    st.markdown(f"- {info}")
         if pdf:
             st.caption(f"{report.get('pages', 0)} pages — contrat type {template.identifier} ({template.source}).")
             nom = f"bail_{nom_fichier_sur(bail.property_name)}_{nom_fichier_sur(bail.last_name)}_{mode}"
@@ -1380,6 +1514,17 @@ def contrat_et_documents() -> None:
                 archiver_bail_final(int(bail_id), template.identifier, mode, report["hash"], pdf, report)
                 st.success("Bail archivé avec son empreinte et sa version juridique.")
             st.caption("Après signature, déposez le bail signé (scan) dans l'étape 5.")
+        archives = archives_du_bail(int(bail_id))
+        if not archives.empty:
+            with st.expander(f"Versions archivées ({len(archives)}) — contenu exact conservé, jamais régénéré"):
+                for _, archive in archives.iterrows():
+                    a1, a2 = st.columns([4, 1.4])
+                    a1.markdown(f"{pd.Timestamp(archive.genere_le).strftime('%d/%m/%Y %H:%M')} · {archive.version_juridique} · {archive.mode_generation} "
+                                f"· empreinte `{archive.hash_contenu[:12]}…`")
+                    contenu = pdf_archive_bail(int(archive.id))
+                    if contenu:
+                        a2.download_button("Télécharger", data=bytes(contenu), file_name=f"bail_archive_{int(archive.id)}.pdf", mime="application/pdf",
+                                           key=f"lease_archive_dl_{int(archive.id)}")
 
     elif section == sections[3]:
         sortie = st.radio("État des lieux", ["Entrée", "Sortie"], horizontal=True, index=0 if bool(bail.active) else 1, key=f"edl_type_{bail_id}") == "Sortie"
@@ -2117,12 +2262,16 @@ def settings_sci() -> None:
     st.header("Paramètres de la SCI")
     st.write("Ces informations sont enregistrées dans MariaDB et reprises sur les quittances.")
     details = organisation()
-    formes = ["SCI", "SARL de famille", "Autre"]
+    formes = FORMES_BAILLEUR
     with st.form("sci_settings"):
         c1, c2 = st.columns(2)
         legal_name = c1.text_input("Dénomination sociale *", value=details["legal_name"])
-        legal_form = c2.selectbox("Forme juridique", formes, index=formes.index(details["legal_form"]) if details["legal_form"] in formes else 0)
-        sci_nature = st.selectbox("Nature de la SCI", ["", "familiale", "non familiale"], index=["", "familiale", "non familiale"].index(details["nature_sci"]) if details["nature_sci"] in ["", "familiale", "non familiale"] else 0, help="À renseigner explicitement : elle détermine la durée légale du bail.")
+        forme_actuelle = "Autre personne morale" if details["legal_form"] == "Autre" else details["legal_form"]
+        legal_form = c2.selectbox("Forme juridique du bailleur", formes, index=formes.index(forme_actuelle) if forme_actuelle in formes else 0,
+                                  help="Personne physique ou indivision : bail de 3 ans. SCI familiale : 3 ans. SCI non familiale, SARL de famille "
+                                       "et autres personnes morales : 6 ans, sans congé pour reprise et caution limitée (article 22-1).")
+        sci_nature = st.selectbox("Nature de la SCI", ["", "familiale", "non familiale"], index=["", "familiale", "non familiale"].index(details["nature_sci"]) if details["nature_sci"] in ["", "familiale", "non familiale"] else 0, help="SCI familiale : associés exclusivement parents ou alliés jusqu'au 4e degré inclus (article 13 de la loi de 1989). "
+                                 "À renseigner explicitement : elle détermine la durée du bail, la reprise et la caution. Sans objet hors SCI.")
         representative = st.text_input("Représentant légal", value=details["representant_legal"])
         c3, c4 = st.columns(2)
         siren = c3.text_input("SIREN", value=details["siren"], help="9 chiffres. Il identifie la société.")
