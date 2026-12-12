@@ -21,16 +21,19 @@ def statut_reglement(due: float, paid: float, caf_planned: float = 0.0, caf_paid
 
 
 def enrichir_suivi_mensuel(locations: pd.DataFrame) -> pd.DataFrame:
-    """Ajoute le solde restant, la part CAF et le statut de règlement à une liste de baux."""
+    """Ventile le montant restant de l'échéance et détermine son statut."""
     suivi = locations.copy()
     for colonne in ("caf_planned", "caf_paid"):
         if colonne not in suivi:
             suivi[colonne] = 0.0
         suivi[colonne] = suivi[colonne].fillna(0).astype(float)
-    suivi["restant"] = (
-        suivi["due_amount"].astype(float) - suivi["paid_amount"].astype(float)
-    ).clip(lower=0)
-    suivi["part_locataire_payee"] = suivi["paid_amount"].astype(float) - suivi["caf_paid"]
+    appele = suivi["due_amount"].astype(float)
+    recu = suivi["paid_amount"].astype(float)
+    suivi["restant"] = (appele - recu).round(2).clip(lower=0).where(appele > 0, 0.0)
+    caf_manquante = (suivi["caf_planned"] - suivi["caf_paid"]).round(2).clip(lower=0)
+    suivi["caf_a_recevoir"] = caf_manquante.clip(upper=suivi["restant"])
+    suivi["locataire_a_recevoir"] = (suivi["restant"] - suivi["caf_a_recevoir"]).round(2)
+    suivi["part_locataire_payee"] = recu - suivi["caf_paid"]
     suivi["statut"] = suivi.apply(
         lambda row: statut_reglement(float(row.due_amount), float(row.paid_amount),
                                      float(row.caf_planned), float(row.caf_paid)),

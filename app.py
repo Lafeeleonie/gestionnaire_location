@@ -392,8 +392,6 @@ def dashboard() -> None:
     st.caption(f"Suivi général du mois — {month_label(month)}")
 
     data = enrichir_suivi_mensuel(leases_for_month(month))
-    if not data.empty:
-        data["Locataire"] = data.first_name + " " + data.last_name
     accounts = comptes_locatifs()
     afficher_points_attention()
     general_tab, property_tab, outstanding_tab, payment_tab = st.tabs(["Suivi général", "Par appartement", "À relancer", "Écritures du compte"])
@@ -403,23 +401,47 @@ def dashboard() -> None:
             st.info("Aucune échéance de loyer n'est enregistrée pour ce mois.")
         else:
             with st.container(horizontal=True):
-                st.metric("Débité ce mois", euro(data.due_amount.sum()), border=True)
-                st.metric("Crédité ce mois", euro(data.paid_amount.sum()), border=True)
-                st.metric("dont CAF", f"{euro(data.caf_paid.sum())} / {euro(data.caf_planned.sum())} prévus", border=True)
-                st.metric("À recevoir", euro(data.restant.sum()), border=True)
-                st.metric("Locations à jour", f"{(data.statut == 'À jour').sum()} / {len(data)}", border=True)
-            view = data.rename(columns={
-                "property_name": "Appartement", "property_type": "Type", "due_amount": "Débit",
-                "paid_amount": "Crédit", "restant": "Reste", "statut": "Statut",
-                "caf_planned": "CAF prévue", "caf_paid": "dont CAF",
+                st.metric("Loyers et charges appelés", euro(data.due_amount.sum()), border=True)
+                st.metric("Reçu pour le mois", euro(data.paid_amount.sum()), border=True, help="Règlements affectés au mois sélectionné, CAF comprise.")
+                st.metric("À recevoir des locataires", euro(data.locataire_a_recevoir.sum()), border=True)
+                st.metric("À couvrir par la CAF", euro(data.caf_a_recevoir.sum()), border=True)
+
+            st.subheader("Situation du mois et solde des baux")
+            st.caption(
+                "Le solde actuel du bail cumule toutes ses écritures, quel que soit le mois affiché. "
+                "Un solde négatif est à régulariser, un solde positif indique une avance ou un trop-perçu. "
+                "Les montants à recevoir concernent le mois sélectionné."
+            )
+            view = pd.DataFrame({
+                "Bien": data.property_name,
+                "Locataire": data.first_name + " " + data.last_name,
+                "Solde actuel du bail": data.id.map(accounts.set_index("id")["balance"]).round(2),
+                "Loyer et charges": data.due_amount,
+                "Reçu": data.paid_amount,
+                "À recevoir du locataire": data.locataire_a_recevoir,
+                "À couvrir par la CAF": data.caf_a_recevoir,
+                "État du mois": data.statut,
+                "Dont CAF reçue": data.caf_paid,
+                "CAF prévue": data.caf_planned,
             })
-            st.subheader("Situation du mois")
-            afficher_tableau(view[["Appartement", "Type", "Locataire", "Débit", "Crédit", "dont CAF", "CAF prévue", "Reste", "Statut"]], hide_index=True, width="stretch", column_config={
-                "Débit": st.column_config.NumberColumn(format="%.2f €"), "Crédit": st.column_config.NumberColumn(format="%.2f €"), "Reste": st.column_config.NumberColumn(format="%.2f €"),
-                "dont CAF": st.column_config.NumberColumn(format="%.2f €"), "CAF prévue": st.column_config.NumberColumn(format="%.2f €"),
-            })
+            colonnes_montants = {
+                "Solde actuel du bail": "Total des crédits moins total des débits du bail, dépôt de garantie et autres écritures compris.",
+                "Loyer et charges": "Montant appelé pour le mois sélectionné.",
+                "Reçu": "Total des règlements affectés à ce mois, y compris la CAF reçue.",
+                "À recevoir du locataire": "Part de l’échéance mensuelle encore à régler après déduction des paiements et de la CAF encore attendue.",
+                "À couvrir par la CAF": "CAF prévue moins CAF reçue, dans la limite de ce qu’il reste à encaisser pour l’échéance.",
+                "Dont CAF reçue": "Part de la colonne Reçu correspondant à la CAF affectée à ce mois.",
+                "CAF prévue": "Aide prévue pour le bail et le mois sélectionné.",
+            }
+            afficher_tableau(
+                view, hide_index=True, width="stretch",
+                column_config={
+                    nom: st.column_config.NumberColumn(format="%.2f €", help=aide)
+                    for nom, aide in colonnes_montants.items()
+                },
+            )
             if (data.statut == "CAF en attente").any():
-                st.caption("« CAF en attente » : la part du locataire est réglée ; l'aide du mois est en général versée début du mois suivant.")
+                st.caption("« CAF en attente » indique que la CAF attendue suffit à couvrir le reste de l’échéance du mois.")
 
     with property_tab:
         if accounts.empty:
@@ -452,6 +474,7 @@ def dashboard() -> None:
             outstanding["Locataire"] = outstanding.first_name + " " + outstanding.last_name
             outstanding = outstanding.rename(columns={"property_name": "Appartement", "debits": "Débits", "credits": "Crédits", "amount_to_receive": "À relancer"})
             st.warning(f"{len(outstanding)} location(s) demandent un suivi.")
+            st.caption("Les montants correspondent au solde cumulé à régulariser par bail et peuvent inclure de la CAF attendue.")
             afficher_tableau(outstanding[["Appartement", "Locataire", "Débits", "Crédits", "À relancer"]], hide_index=True, width="stretch", column_config={
                 "Débits": st.column_config.NumberColumn(format="%.2f €"), "Crédits": st.column_config.NumberColumn(format="%.2f €"), "À relancer": st.column_config.NumberColumn(format="%.2f €"),
             })
