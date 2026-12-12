@@ -11,6 +11,10 @@
   Les règles de validité et d’annexes sont dans `metier/diagnostics.py`. L’ancienne table `diagnostics_logement` n’est plus lue : ses DPE ont été repris une fois (migration `dpe_vers_documents_bien`). Les PDF de baux finaux archivés restent en base (`archives_baux`).
 - Le [README](README.md) documente l’installation, l’utilisation et les sauvegardes. Les essais utilisent une configuration de test et des données fictives.
 
+## Tableau de bord
+
+- **Suivi général** affiche le solde actuel par bail, fondé sur toutes ses écritures, ainsi que l'échéance du mois sélectionné, les règlements affectés à ce mois et son reste ventilé entre locataire et CAF. La part à couvrir par la CAF est limitée au reste de l'échéance. Les écritures détaillées restent accessibles dans **Par appartement**.
+
 ## Baux, documents et IRL
 
 - **Baux** — `metier/bail.py` génère un contrat complet selon les rubriques I à XI du contrat type. La version juridique dépend de la date de signature : `bail_nu_2015`, `bail_nu_2025`, puis `bail_nu_2026` à partir du 1er octobre 2026 (décret n° 2026-596). Les annexes manquantes produisent des avertissements et ne bloquent pas l’édition. Les valeurs « À compléter » comptent comme des informations manquantes. Les clauses propres à chaque bail sont dans les colonnes de `baux` (`lieu_signature`, `autres_preneurs`, `garantie_type`, `loyer_precedent`…). L’onglet `Locations → Contrat et documents` réunit les clauses, les annexes, l’édition du bail, l’état des lieux et les documents signés.
@@ -19,6 +23,8 @@
 - **Rappels** — `metier/alertes.py` signale les attestations d’assurance manquantes ou expirées et les diagnostics expirés.
 
 ## Dernière mise à jour
+
+- 12 décembre 2026 (Codex) — Suivi général enrichi du solde actuel par bail et de la ventilation mensuelle locataire / CAF. README actualisé en français et en anglais. Le tableau de bord a été contrôlé dans Edge sur données fictives dans une copie isolée, puis avec AppTest sur la version qui inclut le chantier de Claude. Les 64 tests unitaires de la version commune passent.
 
 - 12 décembre 2026 (Claude) — Le chantier « bail, documents, état des lieux et IRL » est terminé :
   - contrat complet ;

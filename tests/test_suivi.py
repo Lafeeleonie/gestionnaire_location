@@ -46,6 +46,18 @@ class SuiviTests(unittest.TestCase):
         suivi = enrichir_suivi_mensuel(pd.DataFrame([{"due_amount": 0, "paid_amount": 0}]))
         self.assertEqual(suivi.iloc[0].statut, "Aucune échéance")
 
+    def test_reste_mensuel_ventile_sans_depasser_le_montant_appele(self):
+        suivi = enrichir_suivi_mensuel(pd.DataFrame([
+            {"due_amount": 550, "paid_amount": 100, "caf_planned": 250, "caf_paid": 100},
+            {"due_amount": 380, "paid_amount": 350, "caf_planned": 140, "caf_paid": 0},
+            {"due_amount": 470, "paid_amount": 500, "caf_planned": 100, "caf_paid": 0},
+            {"due_amount": 0, "paid_amount": -20, "caf_planned": 100, "caf_paid": 0},
+        ]))
+
+        self.assertEqual(suivi["locataire_a_recevoir"].tolist(), [300, 0, 0, 0])
+        self.assertEqual(suivi["caf_a_recevoir"].tolist(), [150, 30, 0, 0])
+        self.assertEqual(suivi["restant"].tolist(), [450, 30, 0, 0])
+
     def test_grand_livre_garde_un_ordre_stable_pour_les_ecritures_du_meme_jour(self):
         ecritures = pd.DataFrame([
             {"date": date(2025, 11, 29), "nature": "Crédit", "libelle": "Règlement Locataire", "debit": 0, "credit": 33, "reference": "", "ordre_type": 2, "ordre": 8},
