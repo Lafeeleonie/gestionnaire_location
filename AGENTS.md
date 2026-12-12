@@ -30,8 +30,23 @@ Mettre à jour les sections concernées du [README bilingue](README.md) lorsque 
 
 Inspecter l’implémentation avant d’éditer. Privilégier le plus petit changement correct et réutiliser les composants existants. Pour un bug, corriger la cause et préserver les autres parcours.
 
-Lorsque plusieurs agents travaillent en parallèle, lire `COMM.md` avant d’éditer. Y annoncer le périmètre, les fichiers et les migrations concernés, puis signaler les chevauchements et mettre à jour le message à la fin. Garder `COMM.md` local et respecter les changements des autres agents.
+Lorsque plusieurs agents travaillent en parallèle, lire `COMM.md` avant d’éditer. Y annoncer le périmètre, les fichiers et les migrations concernés, puis signaler les chevauchements et mettre à jour le message à la fin. Garder `COMM.md` local et respecter les changements des autres agents, en markdown.
 
-Pour chaque tâche qui modifie le dépôt, créer un commit ciblé pour les modifications vérifiées. Préfixer les messages de commit par `CO:` pour Codex et `CL:` pour Claude. Pousser la branche courante sur `origin` après chaque commit de la tâche, avec `-u` si nécessaire, sauf consigne explicite de garder le travail en local. Vérifier le résultat de la poussée et signaler tout blocage.
+Pour chaque tâche qui modifie le dépôt, créer un commit ciblé pour les modifications vérifiées. Préfixer les messages de commit par `CO:` pour Codex et `CL:` pour Claude. Pousser `master` sur `origin` après chaque commit de la tâche, sauf consigne explicite de garder le travail en local. Vérifier le résultat de la poussée et signaler tout blocage.
+
+Ne jamais créer de nouvelle branche, locale ou distante, ni de worktree sur une autre branche. Travailler directement sur `master`. Avant d’éditer, récupérer `origin/master` et partir de son dernier état. Si un autre agent a poussé entre-temps, intégrer ses commits avant de pousser, sans écraser son travail.
 
 Fusionner, rebaser, forcer une poussée ou supprimer une branche distante uniquement sur demande explicite.
+
+## Tenir le serveur à jour
+
+Le serveur de production (pile Docker gérée par Dockge) doit refléter `master` au fur et à mesure. Après chaque commit vérifié et poussé, déployer sans attendre de demande, dans cet ordre :
+
+1. Sauvegarder la base avec le conteneur de sauvegarde.
+2. Archiver le code en place.
+3. Copier les fichiers modifiés, sans jamais écraser `compose.yaml` ni `.env` du serveur.
+4. Reconstruire et relancer la pile.
+5. Laisser les migrations de démarrage s’appliquer.
+6. Contrôler la santé de l’application.
+
+Noter le déploiement dans `COMM.md`. En cas d’échec, revenir à l’archive et prévenir l’utilisateur. Demander l’accord de l’utilisateur avant toute modification directe des données de production : correction en base, suppression ou décalage d’écritures.

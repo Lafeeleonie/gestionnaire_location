@@ -61,7 +61,8 @@ def chemin_document(relatif: str | None) -> Path | None:
     """Chemin absolu d'un document enregistré, seulement s'il reste dans les dossiers de données."""
     if not relatif:
         return None
-    chemin = (RACINE_PROJET / str(relatif)).resolve()
+    # Les chemins enregistrés lorsque l'application tournait sous Windows contiennent des « \ ».
+    chemin = (RACINE_PROJET / str(relatif).replace("\\", "/")).resolve()
     if any(racine.resolve() in chemin.parents for racine in RACINES_AUTORISEES) and chemin.is_file():
         return chemin
     return None

@@ -20,6 +20,14 @@
 
 ## Dernière mise à jour
 
+- 12 décembre 2026 (Claude), déploiement en production de `master` :
+  - le code de `80b0087` tourne sur le serveur ; les migrations ont repris les 3 DPE et ajouté les colonnes du contrat ;
+  - les chemins de fichiers enregistrés sous Windows (`data\\diagnostics\\…`) sont désormais lus en remplaçant `\\` par `/` ; les DPE repris redeviennent téléchargeables ;
+  - `.gitattributes` force les fins de ligne LF pour `*.sh`, `Dockerfile` et `.dockerignore` : une archive produite sous Windows avait cassé le conteneur de sauvegarde ;
+  - `AGENTS.md` impose de travailler sur `master` sans nouvelle branche et de déployer après chaque commit poussé.
+
+  Vérifications effectuées : 64 tests `unittest` réussis, fichiers DPE présents sur le serveur aux chemins normalisés, sauvegarde de la base relancée avec succès.
+
 - 12 décembre 2026 (Claude) — Le chantier « bail, documents, état des lieux et IRL » est terminé :
   - contrat complet ;
   - documents par logement avec validité ;
@@ -30,7 +38,7 @@
   - parcours de révision refait, avec import des IRL depuis l’INSEE.
 
   Vérifications effectuées :
-  - 63 tests `unittest` réussis ;
+  - 63 tests `unittest` réussis à cette date ;
   - intégration sur MariaDB de test, avec une base vide et une base existante, `initialise_database` lancée deux fois, reprise des DPE et révision appliquée aux échéances ;
   - parcours testés avec `streamlit.testing` (AppTest) : tableau de bord, Appartements, les 5 étapes de « Contrat et documents », révision complète, import INSEE ;
   - rendu PDF relu en image.

@@ -3,12 +3,14 @@ from datetime import date
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 import fitz
 import pandas as pd
 
 from metier.bail import AnnexData, build_lease_data, generate_lease_document, lease_duration_years, legal_template_for, validate_lease
 from metier.diagnostics import (DPE, ERP, PLOMB, annexes_attendues, date_expiration_document, statut_annexes, statut_validite)
+from metier import documents
 from metier.documents import assembler_pdf
 from metier.etat_des_lieux import DonneesEtatDesLieux, generer_etat_des_lieux, pieces_par_defaut
 from metier.irl_insee import lire_observations
@@ -110,6 +112,19 @@ class DiagnosticsTests(unittest.TestCase):
             resultat, ignorees = assembler_pdf(principal, [("DPE", annexe), ("ERP", illisible)])
         self.assertEqual(len(fitz.open(stream=resultat, filetype="pdf")), len(fitz.open(stream=principal, filetype="pdf")) + 1)
         self.assertEqual(ignorees, ["ERP"])
+
+    def test_chemins_enregistres_sous_windows(self):
+        with tempfile.TemporaryDirectory() as dossier:
+            racine = Path(dossier)
+            fichier = racine / "data" / "diagnostics" / "bien_1_dpe.pdf"
+            fichier.parent.mkdir(parents=True)
+            fichier.write_bytes(b"%PDF")
+            (racine / "secret.txt").write_text("x")
+            with mock.patch.object(documents, "RACINE_PROJET", racine), \
+                    mock.patch.object(documents, "RACINES_AUTORISEES", (racine / "data" / "documents", racine / "data" / "diagnostics")):
+                self.assertEqual(documents.lire_document("data\\diagnostics\\bien_1_dpe.pdf"), b"%PDF")
+                self.assertEqual(documents.lire_document("data/diagnostics/bien_1_dpe.pdf"), b"%PDF")
+                self.assertIsNone(documents.chemin_document("data\\diagnostics\\..\\..\\secret.txt"))
 
 
 class EtatDesLieuxTests(unittest.TestCase):

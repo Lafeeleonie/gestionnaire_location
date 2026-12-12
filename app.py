@@ -800,13 +800,12 @@ def tenants() -> None:
                 st.info("Aucun document enregistré pour ce locataire.")
             else:
                 st.caption("Documents du locataire")
-                racine_documents = (Path(__file__).resolve().parent / "data" / "documents").resolve()
                 for index, document in documents.iterrows():
-                    chemin = (Path(__file__).resolve().parent / str(document.chemin_fichier)).resolve()
-                    if racine_documents in chemin.parents and chemin.is_file():
+                    contenu = lire_document(document.chemin_fichier)
+                    if contenu is not None:
                         st.download_button(
                             f"Télécharger — {document.type_document} : {document.nom_fichier}",
-                            data=chemin.read_bytes(), file_name=document.nom_fichier,
+                            data=contenu, file_name=document.nom_fichier,
                             mime=document.mime_type or "application/octet-stream", key=f"tenant_document_{target}_{index}",
                         )
 

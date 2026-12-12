@@ -163,7 +163,7 @@ def _migrer_dpe_vers_documents_bien(conn) -> None:
         "SELECT bien_id, nom_fichier, chemin_fichier, contenu, mime_type, date_expiration, depose_le FROM diagnostics_logement WHERE type_diagnostic='DPE'"
     )).mappings().all()
     for ancien in anciens:
-        chemin = ancien["chemin_fichier"] or f"data/diagnostics/bien_{ancien['bien_id']}_dpe_{re.sub(r'[^a-zA-Z0-9._-]', '_', ancien['nom_fichier'])}"
+        chemin = (ancien["chemin_fichier"] or "").replace("\\", "/") or f"data/diagnostics/bien_{ancien['bien_id']}_dpe_{re.sub(r'[^a-zA-Z0-9._-]', '_', ancien['nom_fichier'])}"
         fichier = racine / chemin
         if not fichier.is_file():
             fichier.parent.mkdir(parents=True, exist_ok=True)
