@@ -201,11 +201,11 @@ def make_revision_letter(bail, revision, organisation: dict, letter_date: date |
         Spacer(1, 6),
         para(f"Objet : révision annuelle du loyer — {adresse_logement}", bold),
         para("Madame, Monsieur," if len(locataires) == 1 else "Mesdames, Messieurs,"),
-        para(f"Conformément à la clause de révision prévue à votre contrat de location et à l'article 17-1 de la loi n° 89-462 du "
-             f"6 juillet 1989, le loyer est révisé chaque année à sa date anniversaire, le {date_revision.strftime('%d/%m')}, en fonction "
-             "de la variation de l'indice de référence des loyers (IRL) publié par l'INSEE. Je vous informe de la révision de votre loyer :"),
+        para(f"Votre bail prévoit une révision annuelle du loyer le {date_revision.strftime('%d/%m')}. En application de cette clause "
+             "et de l'article 17-1 de la loi n° 89-462 du 6 juillet 1989, je vous demande l'application de la révision suivante, "
+             "calculée d'après la variation annuelle de l'indice de référence des loyers (IRL) publié par l'INSEE."),
         calcul, Spacer(1, 10),
-        para(f"Ce nouveau loyer s'applique à compter du {effet.strftime('%d/%m/%Y')}, sans effet rétroactif. À partir de cette date, "
+        para(f"Ce nouveau loyer s'applique à compter du {effet.strftime('%d/%m/%Y')} et au plus tôt à la date de la demande, sans effet rétroactif. À partir de cette date, "
              f"le montant mensuel à régler sera de {_euro(loyer_apres + charges)}, charges comprises. Les autres conditions de votre bail "
              "restent inchangées."),
         para("Si vous percevez une aide au logement, je vous invite à signaler ce nouveau montant de loyer à votre caisse (CAF ou MSA)."),

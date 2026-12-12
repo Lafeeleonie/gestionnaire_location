@@ -33,7 +33,7 @@ from metier.documents import (assembler_pdf, chemin_document, chemin_relatif, de
                               sauvegarder_document_bien,
                               sauvegarder_document_locatif, sauvegarder_releve_bancaire)
 from metier.reglement_interieur import DonneesReglement, generer_reglement_interieur
-from metier.etat_des_lieux import TYPES_PIECES, DonneesEtatDesLieux, Piece, compteurs_par_defaut, generer_etat_des_lieux, pieces_par_defaut
+from metier.etat_des_lieux import TYPES_PIECES, DonneesEtatDesLieux, PhotoEtatDesLieux, Piece, compteurs_par_defaut, generer_etat_des_lieux, pieces_par_defaut
 from metier.irl_insee import SERIES_IRL, telecharger_indices
 from metier.quittances import make_receipt, make_revision_letter
 from metier.caf import bail_caf_individuel, mois_concerne_par_defaut, mois_precedent, mois_proposables, mois_suivant, repartition_caf_collective, suivi_caf_annuel
@@ -1534,7 +1534,7 @@ def contrat_et_documents() -> None:
         date_vide = c2.checkbox("Laisser la date en blanc", key=f"edl_blank_{bail_id}")
         date_entree = c3.date_input("Date de l'état des lieux d'entrée", value=start, format="DD/MM/YYYY", key=f"edl_entry_{bail_id}") if sortie else None
         st.markdown("**Pièces** — ajoutez, renommez ou supprimez des lignes ; le type choisit la liste d'éléments à examiner.")
-        defaut = pd.DataFrame([{"Pièce": piece.nom, "Type": piece.type_piece}
+        defaut = pd.DataFrame([{"Pièce": piece.nom, "Type": piece.type_piece, "Observations": ""}
                                for piece in pieces_par_defaut(None if pd.isna(bail.rooms) else float(bail.rooms), texte_ou_vide(bail.parties_annexes))])
         pieces = st.data_editor(defaut, num_rows="dynamic", hide_index=True, width="stretch", key=f"edl_rooms_{bail_id}", column_config={
             "Pièce": st.column_config.TextColumn(required=True), "Type": st.column_config.SelectboxColumn(options=list(TYPES_PIECES), required=True)})
@@ -1546,22 +1546,52 @@ def contrat_et_documents() -> None:
                               column_config={"Clé / accès": st.column_config.TextColumn(required=True), "Nombre": st.column_config.TextColumn()})
         donnees = build_lease_data(bail, details_sci)
         locataires = [tenant.full_name for tenant in donnees.tenants]
-        pieces_valides = [Piece(str(row["Pièce"]), str(row["Type"])) for _, row in pieces.iterrows()
+        pieces_valides = [Piece(str(row["Pièce"]), str(row["Type"]), texte_ou_vide(row["Observations"])) for _, row in pieces.iterrows()
                           if isinstance(row["Pièce"], str) and row["Pièce"].strip() and row["Type"] in TYPES_PIECES]
-        pdf = generer_etat_des_lieux(DonneesEtatDesLieux(
+        with st.expander("Observations et photographies"):
+            observations = st.text_area("Observations générales", key=f"edl_observations_{bail_id}_{sortie}")
+            c1, c2 = st.columns(2)
+            mandataire = c1.text_input("Mandataire éventuel (nom et adresse)", key=f"edl_mandataire_{bail_id}_{sortie}")
+            grille_vetuste = c2.text_input("Grille de vétusté convenue au bail", key=f"edl_vetuste_{bail_id}_{sortie}")
+            fichiers = st.file_uploader("Photographies à intégrer", type=["jpg", "jpeg", "png"], accept_multiple_files=True,
+                                         disabled=not pieces_valides, key=f"edl_photos_{bail_id}_{sortie}")
+            photos = []
+            for index, fichier in enumerate(fichiers):
+                st.text(fichier.name)
+                c1, c2, c3 = st.columns(3)
+                cle = f"edl_photo_{bail_id}_{sortie}_{fichier.file_id}_{index}"
+                position = c1.selectbox("Pièce photographiée", list(range(len(pieces_valides))),
+                                         index=None, format_func=lambda value: pieces_valides[value].nom, key=f"{cle}_piece")
+                if position is None:
+                    continue
+                piece = pieces_valides[position]
+                element = c2.selectbox("Élément photographié", ["Vue générale", *TYPES_PIECES[piece.type_piece], "Propreté et désordres sanitaires"],
+                                        key=f"{cle}_element_{position}")
+                prise = c3.date_input("Date de prise de vue", value=None, format="DD/MM/YYYY", key=f"{cle}_date")
+                if prise is not None:
+                    photos.append(PhotoEtatDesLieux(piece.nom, element, prise, fichier.getvalue()))
+        if len(photos) < len(fichiers):
+            st.warning("Renseignez la date et la pièce de chaque photo avant de télécharger l'état des lieux.")
+            return
+        donnees_edl = DonneesEtatDesLieux(
             sortie=sortie, date_etat=None if date_vide else date_edl, bailleur=details_sci["legal_name"] or "",
             adresse_bailleur=str(details_sci["address"] or "").replace("\n", ", "), locataires=locataires,
             adresse_logement=format_address(donnees.property), type_logement=donnees.property.property_type,
             surface=texte_ou_vide(bail.surface), pieces_principales="" if pd.isna(bail.rooms) else str(int(float(bail.rooms))),
             pieces=pieces_valides, compteurs=compteurs,
             cles=[(str(row["Clé / accès"]), texte_ou_vide(row["Nombre"])) for _, row in cles.iterrows() if isinstance(row["Clé / accès"], str) and row["Clé / accès"].strip()],
-            date_entree=date_entree))
+            date_entree=date_entree, observations=observations, mandataire=mandataire, grille_vetuste=grille_vetuste, photos=photos)
+        try:
+            pdf = generer_etat_des_lieux(donnees_edl)
+        except ValueError as exc:
+            st.error(str(exc))
+            return
         type_nom = "sortie" if sortie else "entree"
         libelle_type = "de sortie" if sortie else "d'entrée"
         st.download_button(f"Télécharger l'état des lieux {libelle_type} à imprimer (PDF)", data=pdf, type="primary",
                            file_name=f"etat_des_lieux_{type_nom}_{nom_fichier_sur(bail.property_name)}_{nom_fichier_sur(bail.last_name)}.pdf",
                            mime="application/pdf", key=f"edl_pdf_{bail_id}")
-        st.caption("Imprimez-le en deux exemplaires, complétez-le ensemble pièce par pièce, signez-le, puis déposez le scan dans l'étape 5.")
+        st.caption("Complétez et signez l'état des lieux ensemble. Remettez un exemplaire à chaque partie à la signature, puis déposez le scan dans l'étape 5.")
 
     else:
         with st.form(f"lease_files_{bail_id}", clear_on_submit=True):
@@ -1624,9 +1654,11 @@ def actions_revision(revision, details_sci: dict, key: str) -> None:
                 f"**{euro(revision.loyer_apres)}** ({signe}{euro(revision.variation)} / mois), IRL {revision.periode_indice_ancien} → "
                 f"{revision.periode_indice_nouveau}, effet au {effet.strftime('%d/%m/%Y')}. Statut : *{revision.statut}*.")
     c1, c2 = st.columns([1, 2])
-    letter_date = c1.date_input("Date du courrier", value=date.today(), format="DD/MM/YYYY", key=f"{key}_letter_date")
+    letter_date = c1.date_input("Date du courrier", value=min(date.today(), effet), format="DD/MM/YYYY", key=f"{key}_letter_date")
     if not details_sci["legal_name"] or not details_sci["address"]:
         c2.warning("Renseignez la SCI dans « Paramètres SCI » pour éditer le courrier.")
+    elif letter_date > effet:
+        c2.warning("La date du courrier doit précéder ou coïncider avec la date d'effet prévue.")
     else:
         try:
             pdf = make_revision_letter(revision, revision, details_sci, letter_date)
@@ -1642,13 +1674,15 @@ def actions_revision(revision, details_sci: dict, key: str) -> None:
                                          "Révision de loyer", filename, pdf)
                 marquer_lettre_preparee(int(revision.id))
     if revision.statut in ("Brouillon", "Lettre préparée"):
+        demande_confirmee = st.checkbox(f"La demande a bien pris effet le {effet.strftime('%d/%m/%Y')}", key=f"{key}_demande")
         b1, b2, _ = st.columns([1.3, 1, 2])
         if b1.button("Appliquer au bail", key=f"{key}_apply", type="primary" if revision.statut == "Lettre préparée" else "secondary",
-                     help="À faire une fois le courrier envoyé : met à jour le loyer du bail et les loyers appelés à partir de la date d'effet."):
+                     disabled=not demande_confirmee or effet > date.today(),
+                     help="Confirmez la date réelle de la demande avant d'appliquer la révision. Si elle a changé, préparez un nouveau courrier."):
             try:
                 updated = appliquer_revision_loyer(int(revision.id))
                 st.session_state["revision_confirmation"] = (
-                    f"Révision appliquée : nouveau loyer {euro(revision.loyer_apres)}, IRL de référence du bail mis à jour"
+                    f"Révision appliquée : nouveau loyer {euro(revision.loyer_apres)}, référence contractuelle conservée"
                     + (f", {updated} loyer(s) déjà appelé(s) recalculé(s)." if updated else "."))
                 st.rerun()
             except ValueError as exc:
@@ -1680,8 +1714,9 @@ def rent_revisions() -> None:
         else:
             lignes = []
             for _, bail in leases_df.iterrows():
-                periodes = {f"T{row.trimestre} {row.annee}" for _, row in indices[indices.zone_irl == bail.zone_irl].iterrows()}
-                situation = situation_revision(bail, revisions[revisions.bail_id == bail.id] if not revisions.empty else revisions, periodes, today)
+                publications = {f"T{row.trimestre} {row.annee}": row.date_publication
+                                for row in indices[indices.zone_irl == bail.zone_irl].itertuples()}
+                situation = situation_revision(bail, revisions[revisions.bail_id == bail.id] if not revisions.empty else revisions, publications, today)
                 lignes.append({"Bail": f"{bail.property_name} — {bail.first_name} {bail.last_name}", "Situation": situation["etat"],
                                "Date de révision": situation["anniversaire"], "À demander avant": situation["limite"],
                                "IRL à comparer": f"{situation['periode_ancienne']} → {situation['periode_nouvelle']}" if situation["periode_nouvelle"] else "",
@@ -1738,30 +1773,36 @@ def preparer_revision(leases_df: pd.DataFrame, revisions: pd.DataFrame, indices:
     bail = leases_df[leases_df.id == bail_id].iloc[0]
     revisions_bail = revisions[revisions.bail_id == bail_id] if not revisions.empty else revisions
     zone = indices[indices.zone_irl == bail.zone_irl]
-    valeurs = {f"T{row.trimestre} {row.annee}": float(row.valeur) for _, row in zone.iterrows()}
-    situation = situation_revision(bail, revisions_bail, set(valeurs), today)
+    publications = {f"T{row.trimestre} {row.annee}": row.date_publication for row in zone.itertuples()}
+    valeurs = {f"T{row.trimestre} {row.annee}": float(row.valeur) for row in zone.itertuples()}
+    situation = situation_revision(bail, revisions_bail, publications, today)
 
     with st.expander("Paramètres de révision inscrits au bail", expanded=not bool(bail["clause_revision_loyer"]) or not texte_ou_vide(bail.periode_irl_reference)):
+        zone_bail = st.selectbox("Zone IRL", ZONES_IRL, index=ZONES_IRL.index(bail["zone_irl"]) if bail["zone_irl"] in ZONES_IRL else None,
+                                 key=f"revision_zone_{bail_id}")
+        choix_irl = {f"T{row.trimestre} {row.annee}": float(row.valeur)
+                     for row in indices[indices.zone_irl == zone_bail].itertuples()}
         with st.form(f"revision_bail_settings_{bail_id}"):
-            c1, c2, c3 = st.columns(3)
+            c1, c2 = st.columns(2)
             contract_date = en_date(bail["date_revision_loyer"]) if not pd.isna(bail["date_revision_loyer"]) else en_date(bail["start_date"])
             date_bail = c1.date_input("Date annuelle prévue au bail", value=contract_date, format="DD/MM/YYYY")
-            zone_bail = c2.selectbox("Zone IRL", ZONES_IRL, index=ZONES_IRL.index(bail["zone_irl"]) if bail["zone_irl"] in ZONES_IRL else 0)
-            renewal_default = en_date(bail["date_dernier_renouvellement"]) if not pd.isna(bail["date_dernier_renouvellement"]) else en_date(bail["start_date"])
-            renewal_date = c3.date_input("Dernier renouvellement", value=renewal_default, format="DD/MM/YYYY")
-            periodes_zone = list(valeurs)
-            reference = texte_ou_vide(bail.periode_irl_reference)
-            periode = st.selectbox("Trimestre de l'IRL de référence inscrit au bail", periodes_zone, index=index_ou_zero(periodes_zone, reference),
-                                   format_func=lambda value: f"{value} — {valeurs[value]:.2f}".replace(".", ","),
+            renewal_default = en_date(bail["date_dernier_renouvellement"]) if not pd.isna(bail["date_dernier_renouvellement"]) else None
+            renewal_date = c2.date_input("Dernier renouvellement ou reconduction", value=renewal_default, format="DD/MM/YYYY")
+            periodes_zone = list(choix_irl)
+            reference = texte_ou_vide(bail.periode_irl_reference) if zone_bail == bail.zone_irl else ""
+            periode = st.selectbox("Trimestre de l'IRL de référence inscrit au bail", periodes_zone, index=periodes_zone.index(reference) if reference in periodes_zone else None,
+                                   format_func=lambda value: f"{value} — {choix_irl[value]:.2f}".replace(".", ","),
                                    help="Seul le trimestre compte pour les révisions suivantes (ex. T3).") if periodes_zone else None
-            clause = st.checkbox("Le bail contient une clause de révision annuelle", value=True,
-                                 help="Cochée par défaut : décochez seulement si votre bail ne prévoit aucune révision.")
+            clause = st.checkbox("Le bail contient une clause de révision annuelle", value=bool(bail.clause_revision_loyer))
             if st.form_submit_button("Enregistrer les paramètres du bail"):
+                if not zone_bail or (zone_bail != bail.zone_irl and not periode):
+                    st.error("Choisissez la zone et son indice contractuel pour enregistrer un changement de zone.")
+                    return
                 execute("""UPDATE baux SET clause_revision_loyer=:clause,date_revision_loyer=:date_revision,date_dernier_renouvellement=:renewal_date,
                            zone_irl=:zone, periode_irl_reference=COALESCE(:periode, periode_irl_reference),
                            indice_irl_reference=COALESCE(:valeur, indice_irl_reference) WHERE id=:id""",
                         {"id": int(bail_id), "clause": clause, "date_revision": date_bail, "renewal_date": renewal_date, "zone": zone_bail,
-                         "periode": periode, "valeur": valeurs.get(periode) if periode else None})
+                         "periode": periode, "valeur": choix_irl.get(periode) if periode else None})
                 st.session_state["revision_confirmation"] = "Paramètres de révision enregistrés."
                 st.rerun()
 
@@ -1779,24 +1820,16 @@ def preparer_revision(leases_df: pd.DataFrame, revisions: pd.DataFrame, indices:
             st.markdown("**Révision en cours** — 1. téléchargez et envoyez le courrier ; 2. appliquez-la au bail.")
             actions_revision(revision, details_sci, f"prepare_{revision.id}")
 
-    if len(valeurs) < 2:
-        st.warning("Il faut au moins deux indices IRL pour cette zone : importez-les depuis l'INSEE (onglet « Indices IRL »).")
-        return
     if not en_cours.empty:
         st.caption("Une révision est déjà en cours pour ce bail : appliquez-la ou abandonnez-la avant d'en préparer une autre.")
         return
+    if situation["niveau"] != "a_faire":
+        return
 
     st.markdown("**Nouvelle révision**")
-    periodes = list(valeurs)
-    old_default = situation["periode_ancienne"] if situation["periode_ancienne"] in valeurs else texte_ou_vide(bail.periode_irl_reference)
-    new_default = situation["periode_nouvelle"] if situation["periode_nouvelle"] in valeurs else periodes[0]
-    label = lambda value: f"{value} — {valeurs[value]:.2f}".replace(".", ",")
-    c1, c2 = st.columns(2)
-    old_period = c1.selectbox("IRL de référence (même trimestre, un an plus tôt)", periodes, index=index_ou_zero(periodes, old_default), format_func=label, key=f"rev_old_{bail_id}")
-    new_period = c2.selectbox("Nouvel IRL (dernier publié à la date de révision)", periodes, index=index_ou_zero(periodes, new_default), format_func=label, key=f"rev_new_{bail_id}")
-    c3, c4 = st.columns(2)
-    revision_date = c3.date_input("Date de révision (anniversaire)", value=situation["anniversaire"], format="DD/MM/YYYY", key=f"rev_date_{bail_id}")
-    effective_date = c4.date_input("Date d'effet (date de la demande)", value=max(today, situation["anniversaire"]), format="DD/MM/YYYY", key=f"rev_effect_{bail_id}",
+    old_period, new_period = situation["periode_ancienne"], situation["periode_nouvelle"]
+    revision_date = situation["anniversaire"]
+    effective_date = st.date_input("Date d'effet (date de la demande)", value=today, format="DD/MM/YYYY", key=f"rev_effect_{bail_id}",
                                    help="La révision s'applique à partir de la date à laquelle le locataire reçoit la demande, jamais avant la date anniversaire.")
     new_rent, variation = calculer_loyer_revise(bail.monthly_rent, valeurs[old_period], valeurs[new_period])
     charges = nombre_ou_zero(bail.monthly_charges)
@@ -1805,10 +1838,6 @@ def preparer_revision(leases_df: pd.DataFrame, revisions: pd.DataFrame, indices:
     m2.metric("Nouveau loyer hors charges", euro(new_rent), delta=f"{variation:+.2f} € / mois".replace(".", ","), border=True)
     m3.metric("Nouveau total mensuel", euro(new_rent + charges), border=True)
     blocages, avertissements = verifier_revision(bail, revision_date, effective_date)
-    if old_period == new_period:
-        blocages.append("L'indice de référence et le nouvel indice doivent être différents.")
-    if old_period.split()[0] != new_period.split()[0]:
-        avertissements.append("Les deux indices ne portent pas sur le même trimestre : vérifiez le trimestre inscrit au bail.")
     if variation < 0:
         avertissements.append("L'IRL a baissé : la révision diminuerait le loyer.")
     for message in blocages:
@@ -1818,10 +1847,12 @@ def preparer_revision(leases_df: pd.DataFrame, revisions: pd.DataFrame, indices:
             st.markdown(f"- {message}")
     notes = st.text_input("Notes internes", key=f"rev_notes_{bail_id}")
     if st.button("Enregistrer la révision et préparer le courrier", type="primary", disabled=bool(blocages), key=f"rev_save_{bail_id}"):
-        enregistrer_revision_loyer({"bail_id": int(bail_id), "date_revision": revision_date, "date_effet": effective_date,
-                                    "indice_ancien": valeurs[old_period], "indice_nouveau": valeurs[new_period],
-                                    "periode_indice_ancien": old_period, "periode_indice_nouveau": new_period,
-                                    "loyer_avant": float(bail.monthly_rent), "loyer_apres": new_rent, "variation": variation, "notes": notes})
+        try:
+            enregistrer_revision_loyer({"bail_id": int(bail_id), "date_revision": revision_date, "date_effet": effective_date,
+                                        "periode_indice_ancien": old_period, "periode_indice_nouveau": new_period, "notes": notes})
+        except ValueError as exc:
+            st.error(str(exc))
+            return
         st.session_state["revision_confirmation"] = f"Révision enregistrée : {euro(bail.monthly_rent)} → {euro(new_rent)}. Téléchargez le courrier ci-dessous."
         st.rerun()
 

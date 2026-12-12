@@ -24,6 +24,8 @@
 
 ## Dernière mise à jour
 
+- 12 décembre 2026 (Codex) — [Audit du bail nu](docs/audit-bail-habitation.md) à partir du brouillon fourni et des textes officiels. Contrôle serveur des révisions IRL d’après les dates de publication, la date de demande, le trimestre contractuel et le gel F/G. Référence contractuelle conservée et dates d’amorçage JO des trois zones harmonisées. L’état des lieux accepte les notes par pièce, le mandataire, la grille convenue et les photos datées. Vérifications : 106 tests unitaires, AppTest IRL et état des lieux, SQL sur base fictive et brouillon de démonstration vérifié localement. Le prorata du mois où une révision prend effet en cours de mois reste manuel.
+
 - 12 décembre 2026 (Claude) — Consolidation juridique du générateur de baux nus, à partir de l’audit d’un brouillon réel :
   - corrigé : adresse répétée, équipements de cuisine et sanitaires absents, affirmation de non-location sur 18 mois sans vérification, travaux « néant » par défaut, annexes reconnues comme remises alors qu’elles manquaient ;
   - ajouté : nature du bailleur (personne physique, SCI familiale ou personne morale), solidarité selon le lien entre preneurs, contrôles de caution (article 22-1), première échéance au prorata avec date d’exigibilité et total d’entrée, provision de 20 % en immeuble collectif, délai de la clause résolutoire selon la date de signature, hygiène, nuisibles, animaux, signalement et visite d’entretien avec accord, règlement intérieur, nature des annexes, trois niveaux de contrôle, versions archivées ;

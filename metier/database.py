@@ -14,6 +14,7 @@ from sqlalchemy import URL, create_engine, text
 from sqlalchemy.engine import Engine
 
 from metier.caf import reventiler_virements
+from metier.revision_loyer import calculer_loyer_revise, en_date, periodes_pour_revision, trimestre_de, verifier_revision
 
 load_dotenv()
 
@@ -431,27 +432,28 @@ def initialise_database() -> None:
             ('Métropole',2024,3,144.51,'2024-10-16','INSEE'), ('Métropole',2024,4,144.64,'2025-01-16','INSEE'),
             ('Métropole',2025,1,145.47,'2025-04-16','INSEE'), ('Métropole',2025,2,146.68,'2025-07-13','INSEE'),
             ('Métropole',2025,3,145.77,'2025-10-17','INSEE'), ('Métropole',2025,4,145.78,'2026-01-16','INSEE'),
-            ('Métropole',2026,1,146.60,'2026-04-16','INSEE'), ('Corse',2026,1,142.38,'2026-04-15','INSEE'),
-            ('Outre-mer',2026,1,143.78,'2026-04-15','INSEE'),
+            ('Métropole',2026,1,146.60,'2026-04-16','INSEE'), ('Corse',2026,1,142.38,'2026-04-16','INSEE'),
+            ('Outre-mer',2026,1,143.78,'2026-04-16','INSEE'),
             ('Métropole',2026,2,148.37,'2026-07-12','INSEE'), ('Métropole',2026,3,148.06,'2026-10-16','INSEE'),
-            ('Corse',2025,3,141.58,'2025-10-16','INSEE'), ('Corse',2026,3,143.80,'2026-10-16','INSEE'),
-            ('Outre-mer',2025,3,142.97,'2025-10-16','INSEE'), ('Outre-mer',2026,3,145.21,'2026-10-16','INSEE')"""))
+            ('Corse',2025,3,141.58,'2025-10-17','INSEE'), ('Corse',2026,3,143.80,'2026-10-16','INSEE'),
+            ('Outre-mer',2025,3,142.97,'2025-10-17','INSEE'), ('Outre-mer',2026,3,145.21,'2026-10-16','INSEE')"""))
         _aligner_publications_irl_jo(conn)
 
 
-# Dates de publication au Journal officiel des IRL métropolitains amorcés (tableau ANIL de l'IRL, relevé le 12/12/2026).
+# Dates de publication au Journal officiel des IRL amorcés (tableau ANIL de l'IRL, relevé le 12/12/2026).
 # Seules les lignes portant encore l'ancienne date d'amorçage sont corrigées : un import INSEE (DATE_JO) reste prioritaire.
 _PUBLICATIONS_IRL_JO = [
     (2024, 1, "2024-04-12", "2024-06-01"), (2024, 2, "2024-07-12", "2024-07-18"), (2024, 3, "2024-10-15", "2024-10-16"),
     (2024, 4, "2025-01-15", "2025-01-16"), (2025, 1, "2025-04-15", "2025-04-16"), (2025, 2, "2025-07-11", "2025-07-13"),
-    (2025, 3, "2025-10-15", "2025-10-17"), (2025, 4, "2026-01-15", "2026-01-16"), (2026, 1, "2026-04-15", "2026-04-16"),
+    (2025, 3, "2025-10-15", "2025-10-17"), (2025, 3, "2025-10-16", "2025-10-17"),
+    (2025, 4, "2026-01-15", "2026-01-16"), (2026, 1, "2026-04-15", "2026-04-16"),
 ]
 
 
 def _aligner_publications_irl_jo(conn) -> None:
     for annee, trimestre, ancienne, jo in _PUBLICATIONS_IRL_JO:
         conn.execute(text(
-            """UPDATE indices_irl SET date_publication=:jo WHERE zone_irl='Métropole' AND annee=:annee
+            """UPDATE indices_irl SET date_publication=:jo WHERE source='INSEE' AND annee=:annee
                AND trimestre=:trimestre AND date_publication=:ancienne"""
         ), {"jo": jo, "annee": annee, "trimestre": trimestre, "ancienne": ancienne})
 
@@ -1197,14 +1199,62 @@ def historique_revisions_loyer() -> pd.DataFrame:
     )
 
 
-def enregistrer_revision_loyer(details: dict) -> int:
-    return execute_insert_id(
-        """INSERT INTO revisions_loyer (bail_id,date_revision,date_effet,indice_ancien,indice_nouveau,
-           periode_indice_ancien,periode_indice_nouveau,loyer_avant,loyer_apres,variation,statut,notes)
-           VALUES (:bail_id,:date_revision,:date_effet,:indice_ancien,:indice_nouveau,
-           :periode_indice_ancien,:periode_indice_nouveau,:loyer_avant,:loyer_apres,:variation,'Brouillon',:notes)""",
-        details,
+def _bail_pour_revision(conn, bail_id: int):
+    bail = conn.execute(text(
+        """SELECT b.*, b.date_debut AS start_date, b.date_fin AS end_date,
+                  p.type_bien AS property_type, p.dpe
+           FROM baux b JOIN biens p ON p.id=b.bien_id WHERE b.id=:bail_id FOR UPDATE"""
+    ), {"bail_id": bail_id}).mappings().first()
+    if bail is None:
+        raise ValueError("Ce bail est introuvable.")
+    return bail
+
+
+def _calcul_revision_verifie(conn, bail, details) -> dict:
+    jour_revision, jour_effet = en_date(details["date_revision"]), en_date(details["date_effet"])
+    blocages, _ = verifier_revision(bail, jour_revision, jour_effet)
+    if blocages:
+        raise ValueError(" ".join(blocages))
+    trimestre = trimestre_de(bail["periode_irl_reference"])
+    if trimestre is None:
+        raise ValueError("Renseignez le trimestre IRL inscrit au bail.")
+    indices = conn.execute(text(
+        """SELECT annee, valeur, date_publication FROM indices_irl
+           WHERE zone_irl=:zone AND trimestre=:trimestre AND date_publication <= :jour"""
+    ), {"zone": bail["zone_irl"], "trimestre": trimestre, "jour": jour_revision}).mappings().all()
+    par_periode = {f"T{trimestre} {ligne['annee']}": ligne for ligne in indices}
+    ancien, nouveau = periodes_pour_revision(
+        trimestre, jour_revision, {periode: ligne["date_publication"] for periode, ligne in par_periode.items()}
     )
+    if ancien not in par_periode or nouveau not in par_periode or nouveau == bail["periode_irl_reference"]:
+        raise ValueError("Deux indices du trimestre prévu au bail, publiés à un an d'écart, sont nécessaires.")
+    if (details["periode_indice_ancien"], details["periode_indice_nouveau"]) != (ancien, nouveau):
+        raise ValueError("Les indices proposés ont changé. Préparez une nouvelle révision avec les dates de publication à jour.")
+    ancien_irl, nouveau_irl = par_periode[ancien]["valeur"], par_periode[nouveau]["valeur"]
+    apres, variation = calculer_loyer_revise(bail["loyer_mensuel"], ancien_irl, nouveau_irl)
+    return {"indice_ancien": ancien_irl, "indice_nouveau": nouveau_irl, "loyer_avant": bail["loyer_mensuel"],
+            "loyer_apres": apres, "variation": variation}
+
+
+def enregistrer_revision_loyer(details: dict) -> int:
+    with get_engine().begin() as conn:
+        bail = _bail_pour_revision(conn, int(details["bail_id"]))
+        calcule = _calcul_revision_verifie(conn, bail, details)
+        existe = conn.execute(text(
+            """SELECT id FROM revisions_loyer WHERE bail_id=:bail_id AND
+                 (statut IN ('Brouillon','Lettre préparée') OR
+                 (statut='Appliquée' AND (date_revision >= :date_revision OR periode_indice_nouveau=:periode_indice_nouveau)))
+               LIMIT 1"""
+        ), details).first()
+        if existe is not None:
+            raise ValueError("Une révision est déjà en cours ou a déjà couvert cette période pour ce bail.")
+        result = conn.execute(text(
+            """INSERT INTO revisions_loyer (bail_id,date_revision,date_effet,indice_ancien,indice_nouveau,
+               periode_indice_ancien,periode_indice_nouveau,loyer_avant,loyer_apres,variation,statut,notes)
+               VALUES (:bail_id,:date_revision,:date_effet,:indice_ancien,:indice_nouveau,
+               :periode_indice_ancien,:periode_indice_nouveau,:loyer_avant,:loyer_apres,:variation,'Brouillon',:notes)"""
+        ), {**details, **calcule})
+        return int(result.lastrowid)
 
 
 def marquer_lettre_preparee(revision_id: int) -> None:
@@ -1212,31 +1262,33 @@ def marquer_lettre_preparee(revision_id: int) -> None:
 
 
 def appliquer_revision_loyer(revision_id: int, today: date | None = None) -> int:
-    """Met à jour le loyer et l'IRL de référence du bail à partir de la date d'effet.
+    """Met à jour le loyer à la date d'effet et conserve l'IRL inscrit au contrat.
 
     Les loyers déjà appelés pour les mois commençant à la date d'effet ou après
     (révision appliquée en retard) sont recalculés. Retourne leur nombre.
     """
     today = today or date.today()
     with get_engine().begin() as conn:
+        bail_id = conn.execute(text("SELECT bail_id FROM revisions_loyer WHERE id=:id"), {"id": revision_id}).scalar()
+        if bail_id is None:
+            raise ValueError("Cette révision est introuvable.")
+        bail = _bail_pour_revision(conn, int(bail_id))
         revision = conn.execute(text(
-            """SELECT bail_id, loyer_apres, date_effet, indice_nouveau, periode_indice_nouveau
-               FROM revisions_loyer WHERE id=:id AND statut IN ('Brouillon','Lettre préparée')"""
+            """SELECT * FROM revisions_loyer WHERE id=:id AND statut IN ('Brouillon','Lettre préparée') FOR UPDATE"""
         ), {"id": revision_id}).mappings().first()
         if revision is None:
             raise ValueError("Cette révision ne peut pas être appliquée.")
         if revision["date_effet"] > today:
             raise ValueError(f"Cette révision prend effet le {revision['date_effet'].strftime('%d/%m/%Y')} : appliquez-la à partir de cette date.")
+        montant_verifie = _calcul_revision_verifie(conn, bail, revision)
+        if any(float(revision[champ]) != float(valeur) for champ, valeur in montant_verifie.items()):
+            raise ValueError("Le loyer ou les indices ont changé depuis le courrier. Abandonnez ce brouillon puis préparez une nouvelle révision.")
         conn.execute(text(
-            """UPDATE baux SET loyer_mensuel=:loyer, indice_irl_reference=:indice, periode_irl_reference=:periode
-               WHERE id=:bail_id"""
-        ), {"loyer": revision["loyer_apres"], "indice": revision["indice_nouveau"],
-            "periode": revision["periode_indice_nouveau"], "bail_id": revision["bail_id"]})
+            "UPDATE baux SET loyer_mensuel=:loyer WHERE id=:bail_id"
+        ), {"loyer": revision["loyer_apres"], "bail_id": bail_id})
         conn.execute(text("UPDATE revisions_loyer SET statut='Appliquée' WHERE id=:id"), {"id": revision_id})
         effet = revision["date_effet"]
         premier_mois = first_day(effet) if effet.day == 1 else _next_month(effet)
-        bail = conn.execute(text("SELECT date_debut, date_fin, charges_mensuelles, premiere_echeance FROM baux WHERE id=:id"),
-                            {"id": revision["bail_id"]}).mappings().first()
         echeances = conn.execute(text(
             """SELECT id, mois_concerne, montant_charges FROM echeances_locatives
                WHERE bail_id=:id AND type_echeance='Loyer' AND mois_concerne >= :mois"""
@@ -1418,7 +1470,7 @@ def indice_irl_publie_au(zone_irl: str, jour: date) -> dict | None:
     """Dernier IRL publié à une date (référence d'un nouveau bail)."""
     data = query(
         """SELECT annee, trimestre, valeur, date_publication FROM indices_irl
-           WHERE zone_irl=:zone AND (date_publication IS NULL OR date_publication <= :jour)
+           WHERE zone_irl=:zone AND date_publication <= :jour
            ORDER BY annee DESC, trimestre DESC LIMIT 1""", {"zone": zone_irl, "jour": jour})
     return None if data.empty else data.iloc[0].to_dict()
 

@@ -6,13 +6,14 @@ from datetime import date
 from io import BytesIO
 from xml.sax.saxutils import escape
 
+from PIL import Image as ImagePIL, ImageOps
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import cm
 from reportlab.pdfgen import canvas
-from reportlab.platypus import CondPageBreak, KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from reportlab.platypus import CondPageBreak, Image, KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 ELEMENTS_COMMUNS = ["Sol", "Murs", "Plafond", "Plinthes", "Porte / poignée / serrure", "Fenêtres / vitres / volets",
                     "Menuiseries", "Électricité / prises / interrupteurs / éclairage", "Chauffage / radiateurs"]
@@ -43,6 +44,15 @@ ETATS = ["Mauvais", "Moyen", "Bon", "Très bon"]
 class Piece:
     nom: str
     type_piece: str
+    observations: str = ""
+
+
+@dataclass(frozen=True)
+class PhotoEtatDesLieux:
+    piece: str
+    element: str
+    date_prise: date
+    contenu: bytes
 
 
 @dataclass
@@ -60,6 +70,10 @@ class DonneesEtatDesLieux:
     compteurs: list[str] = field(default_factory=lambda: ["Électricité (n° PDL)", "Eau froide"])
     cles: list[tuple[str, str]] = field(default_factory=list)
     date_entree: date | None = None
+    observations: str = ""
+    mandataire: str = ""
+    grille_vetuste: str = ""
+    photos: list[PhotoEtatDesLieux] = field(default_factory=list)
 
 
 def pieces_par_defaut(nombre_pieces: float | None, annexes: str = "") -> list[Piece]:
@@ -151,6 +165,8 @@ def generer_etat_des_lieux(donnees: DonneesEtatDesLieux) -> bytes:
     ], colWidths=[largeur / 2, largeur / 2])
     parties.setStyle(TableStyle(grille + entete + [("VALIGN", (0, 1), (-1, -1), "TOP")]))
     histoire.append(parties)
+    if donnees.mandataire:
+        histoire.append(_p(f"Mandataire chargé de l'état des lieux (nom et adresse) : {donnees.mandataire}", texte))
 
     histoire.append(Paragraph("Le logement", section))
     logement = Table([
@@ -183,7 +199,7 @@ def generer_etat_des_lieux(donnees: DonneesEtatDesLieux) -> bytes:
 
     largeurs = [largeur * 0.27] + [largeur * 0.085] * 4 + [largeur * 0.39]
     for piece in donnees.pieces:
-        elements = TYPES_PIECES.get(piece.type_piece, ELEMENTS_COMMUNS)
+        elements = TYPES_PIECES.get(piece.type_piece, ELEMENTS_COMMUNS) + ["Propreté et désordres sanitaires"]
         lignes = [[piece.nom] + ETATS + ["Commentaires"]]
         lignes += [[_p(element, cellule), "", "", "", "", ""] for element in elements]
         tableau = Table(lignes, colWidths=largeurs, rowHeights=[None] + [0.72 * cm] * len(elements), repeatRows=1)
@@ -191,14 +207,36 @@ def generer_etat_des_lieux(donnees: DonneesEtatDesLieux) -> bytes:
             ("ALIGN", (1, 0), (4, -1), "CENTER"), ("FONTSIZE", (1, 0), (4, 0), 7.2),
             ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F6F7F8")]),
         ]))
-        commentaire = Table([[_p("Commentaire global sur la pièce :", petit)]], colWidths=[largeur], rowHeights=[1.6 * cm])
+        commentaire = Table([[_p(f"Commentaire global sur la pièce :\n{piece.observations}", petit)]],
+                            colWidths=[largeur], rowHeights=[None if piece.observations else 1.6 * cm])
         commentaire.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), 0.4, colors.HexColor("#9A9A9A")), ("VALIGN", (0, 0), (-1, -1), "TOP")]))
         histoire += [CondPageBreak(6 * cm), Spacer(1, 8), tableau, commentaire]
 
     histoire.append(Paragraph("Observations complémentaires", section))
-    observations = Table([[""]], colWidths=[largeur], rowHeights=[3 * cm])
+    observations = Table([[_p(donnees.observations, texte)]], colWidths=[largeur], rowHeights=[None if donnees.observations else 3 * cm])
     observations.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), 0.4, colors.HexColor("#9A9A9A"))]))
-    histoire += [observations, Spacer(1, 4), _p("Photographies annexées :  [ ] oui   [ ] non     Nombre de pages annexées : ........", texte)]
+    histoire += [observations, Spacer(1, 4), _p("Photographies jointes sur papier : nombre de pages : ........", texte)]
+    if donnees.grille_vetuste:
+        histoire.append(_p(f"Grille de vétusté convenue au bail : {donnees.grille_vetuste}", texte))
+
+    if donnees.photos:
+        histoire.append(Paragraph("Photographies intégrées", section))
+        for numero, photo in enumerate(donnees.photos, 1):
+            try:
+                normalisee = BytesIO()
+                with ImagePIL.open(BytesIO(photo.contenu)) as originale:
+                    pixels = ImageOps.exif_transpose(originale).convert("RGB")
+                    pixels.thumbnail((1800, 1800))
+                    pixels.save(normalisee, format="JPEG")
+                normalisee.seek(0)
+                visuel = Image(normalisee)
+                echelle = min(largeur / visuel.imageWidth, 10 * cm / visuel.imageHeight, 1.0)
+            except (OSError, ValueError, ImagePIL.DecompressionBombError, ZeroDivisionError) as exc:
+                raise ValueError(f"La photo {numero} ne peut pas être intégrée.") from exc
+            visuel.drawWidth = visuel.imageWidth * echelle
+            visuel.drawHeight = visuel.imageHeight * echelle
+            legende = f"Photo {numero} — {photo.piece} — {photo.element} — prise de vue le {photo.date_prise:%d/%m/%Y}"
+            histoire.append(KeepTogether([_p(legende, texte), Spacer(1, 4), visuel, Spacer(1, 8)]))
 
     mentions = []
     if donnees.sortie:
@@ -206,6 +244,7 @@ def generer_etat_des_lieux(donnees: DonneesEtatDesLieux) -> bytes:
                         "au-delà de l'usure normale et de la vétusté, peuvent être retenues sur le dépôt de garantie sur justificatifs "
                         "(devis, factures). Le dépôt est restitué dans un délai d'un mois si l'état des lieux de sortie est conforme "
                         "à celui d'entrée, de deux mois dans le cas contraire, à compter de la remise des clés.")
+        mentions.append("L'usure résultant du temps et de l'usage normal relève de la vétusté. Elle ne justifie pas une retenue.")
     else:
         mentions.append("Le locataire peut demander au bailleur de compléter le présent état des lieux dans un délai de dix jours à "
                         "compter de son établissement pour tout élément concernant l'état du logement, et durant le premier mois "

@@ -180,21 +180,26 @@ class EtatDesLieuxTests(unittest.TestCase):
 
 class RevisionTests(unittest.TestCase):
     def test_periodes_a_comparer(self):
-        self.assertEqual(periodes_pour_revision(3, date(2026, 11, 28)), ("T3 2025", "T3 2026"))
-        self.assertEqual(periodes_pour_revision(3, date(2026, 10, 1)), ("T3 2024", "T3 2025"))
-        self.assertEqual(periodes_pour_revision(4, date(2026, 2, 1)), ("T4 2024", "T4 2025"))
+        publications = {"T3 2025": date(2025, 10, 17), "T3 2026": date(2026, 10, 16),
+                        "T4 2025": date(2026, 1, 16), "T3 2027": None}
+        self.assertEqual(periodes_pour_revision(3, date(2026, 11, 28), publications), ("T3 2025", "T3 2026"))
+        self.assertEqual(periodes_pour_revision(3, date(2026, 10, 15), publications), ("T3 2024", "T3 2025"))
+        self.assertEqual(periodes_pour_revision(3, date(2026, 10, 16), publications), ("T3 2025", "T3 2026"))
+        self.assertEqual(periodes_pour_revision(4, date(2026, 2, 1), publications), ("T4 2024", "T4 2025"))
+        self.assertEqual(periodes_pour_revision(3, date(2028, 2, 1), publications), (None, None))
 
     def test_situation(self):
         bail = pd.Series({"id": 1, "start_date": date(2025, 11, 28), "date_revision_loyer": date(2025, 11, 28), "periode_irl_reference": "T3 2025",
                           "clause_revision_loyer": 1})
         vide = pd.DataFrame(columns=["id", "date_revision", "statut"])
-        situation = situation_revision(bail, vide, {"T3 2025", "T3 2026"}, date(2026, 12, 12))
+        publications = {"T3 2025": date(2025, 10, 17), "T3 2026": date(2026, 10, 16)}
+        situation = situation_revision(bail, vide, publications, date(2026, 12, 12))
         self.assertTrue(situation["etat"].startswith("À faire avant le 28/11/2027"))
-        self.assertIn("importer", situation_revision(bail, vide, {"T3 2025"}, date(2026, 12, 12))["etat"])
-        avant = situation_revision(bail, vide, {"T3 2025"}, date(2026, 3, 1))
+        self.assertIn("importer", situation_revision(bail, vide, {"T3 2025": publications["T3 2025"]}, date(2026, 12, 12))["etat"])
+        avant = situation_revision(bail, vide, publications, date(2026, 3, 1))
         self.assertTrue(avant["etat"].startswith("Première révision possible le 28/11/2026"))
         faite = pd.DataFrame([{"id": 5, "date_revision": date(2026, 11, 28), "statut": "Appliquée"}])
-        self.assertEqual(situation_revision(bail, faite, {"T3 2025", "T3 2026"}, date(2026, 12, 12))["etat"], "Révisée")
+        self.assertEqual(situation_revision(bail, faite, publications, date(2026, 12, 12))["etat"], "Révisée")
 
     def test_lecture_api_insee(self):
         xml = ('<m:Data xmlns:m="urn:x"><Series IDBANK="001515333"><Obs TIME_PERIOD="2026-Q3" OBS_VALUE="148.06" DATE_JO="2026-10-16"/>'
