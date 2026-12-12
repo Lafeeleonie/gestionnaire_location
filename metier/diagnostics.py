@@ -25,6 +25,8 @@ PLOMB = "Plomb (CREP)"
 ELECTRICITE = "Électricité"
 GAZ = "Gaz"
 ERP = "État des risques (ERP)"
+# Service officiel ERRIAL de Géorisques : produit gratuitement l'état des risques réglementaire à partir de l'adresse.
+URL_ETAT_DES_RISQUES = "https://errial.georisques.gouv.fr/"
 AMIANTE = "Amiante (DAPP)"
 BRUIT = "Bruit (aérodromes)"
 SURFACE = "Surface habitable"
@@ -51,7 +53,9 @@ AIDE_VALIDITE = {
     PLOMB: "6 ans si du plomb est détecté, illimité sinon. Obligatoire si le logement date d'avant 1949.",
     ELECTRICITE: "6 ans. Obligatoire si l'installation a plus de 15 ans.",
     GAZ: "6 ans. Obligatoire si l'installation de gaz a plus de 15 ans.",
-    ERP: "6 mois : à refaire avant chaque nouveau bail.",
+    ERP: ("Moins de 6 mois à la signature, daté et signé par le locataire. Obligatoire si le logement est en zone de plan de "
+          "prévention des risques, de sismicité 2 à 5, de radon niveau 3, de recul du trait de côte ou de débroussaillement "
+          "obligatoire (code de l'environnement, art. L125-5). À établir en ligne sur Géorisques."),
     AMIANTE: "Sans limite si aucun amiante. Permis de construire avant le 1er juillet 1997 : à tenir à disposition du locataire.",
     BRUIT: "Sans limite. Seulement si le logement est dans une zone d'exposition au bruit d'un aérodrome.",
     SURFACE: "Sans limite, sauf travaux modifiant la surface.",
@@ -136,7 +140,8 @@ def annexes_attendues(bien, garantie_type: str = "") -> list[AnnexeAttendue]:
         AnnexeAttendue("État de l'installation intérieure d'électricité", "bien", (ELECTRICITE,), True, "Si l'installation a plus de 15 ans."),
         AnnexeAttendue("État de l'installation intérieure de gaz", "bien", (GAZ,), "gaz" in energie,
                        "Installation de gaz de plus de 15 ans." if "gaz" in energie else "Pas de gaz déclaré pour ce logement."),
-        AnnexeAttendue("État des risques (ERP)", "bien", (ERP,), True, "Moins de 6 mois à la signature."),
+        AnnexeAttendue("État des risques (ERP)", "bien", (ERP,), True,
+                       "Moins de 6 mois à la signature, si la commune est exposée à un risque réglementé (Géorisques)."),
         AnnexeAttendue("Informations amiante (DAPP)", "bien", (AMIANTE,), False,
                        "À tenir à disposition (permis de construire avant le 1er juillet 1997)." if avant_1997 else "Logement récent."),
         AnnexeAttendue("Diagnostic bruit", "bien", (BRUIT,), False, "Seulement en zone de bruit d'un aérodrome."),

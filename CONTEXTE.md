@@ -24,6 +24,8 @@
 
 ## Dernière mise à jour
 
+- 12 décembre 2026 (Claude) — Lien vers le service ERRIAL de Géorisques pour générer l'état des risques. Il figure dans Appartements → Documents du logement et dans l'étape « 2. Annexes » quand ce document manque ou a expiré. L'aide précise les zones où il est obligatoire (L125-5 du code de l'environnement, Service-Public.fr F12239). Vérifications : tests `unittest` et AppTest des deux écrans. Point ouvert : l'application réclame encore l'état des risques pour tout logement, sans contrôler si la commune est exposée.
+
 - 12 décembre 2026 (Codex) — Suivi général enrichi du solde actuel par bail et de la ventilation mensuelle locataire / CAF. README actualisé en français et en anglais. Le tableau de bord a été contrôlé dans Edge sur données fictives dans une copie isolée, puis avec AppTest sur la version qui inclut le chantier de Claude. Les 64 tests unitaires de la version commune passent.
 
 - 12 décembre 2026 (Claude), déploiement en production de `master` :

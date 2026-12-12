@@ -26,7 +26,7 @@ from metier.database import (
 from metier.bail import GARANTIES, MODES_PAIEMENT, AnnexData, build_lease_data, calculer_premiere_echeance_prorata, format_address, generate_lease_document
 from metier.alertes import alertes_caf, alertes_depots, alertes_documents, alertes_fins_de_bail, alertes_impayes, alertes_revisions
 from metier.authentification import NOM_COOKIE_SESSION, LimiteurTentatives, creer_jeton_souvenir, jeton_session_valide
-from metier.diagnostics import (AIDE_VALIDITE, ASSURANCE, DPE, TYPES_DOCUMENTS_BAIL, TYPES_DOCUMENTS_BIEN, TYPES_DOCUMENTS_COMMUNS,
+from metier.diagnostics import (AIDE_VALIDITE, ASSURANCE, DPE, ERP, URL_ETAT_DES_RISQUES, TYPES_DOCUMENTS_BAIL, TYPES_DOCUMENTS_BIEN, TYPES_DOCUMENTS_COMMUNS,
                                 annexes_attendues, date_expiration_document, statut_annexes, statut_validite)
 from metier.documents import (assembler_pdf, chemin_document, chemin_relatif, effacer_document, lire_document, sauvegarder_document_bien,
                               sauvegarder_document_locatif, sauvegarder_releve_bancaire)
@@ -713,6 +713,20 @@ def properties() -> None:
                         st.caption("Le DPE et les autres diagnostics se déposent dans l'onglet « Documents du logement ».")
 
 
+def lien_etat_des_risques(bien=None) -> None:
+    """Renvoie vers Géorisques pour générer l'état des risques, puis le déposer dans les documents du logement."""
+    st.link_button("Générer l'état des risques sur Géorisques", URL_ETAT_DES_RISQUES, icon=":material/open_in_new:")
+    adresse = ""
+    if bien is not None:
+        morceaux = [str(bien.get(cle)).strip() for cle in ("address", "postal_code", "city") if pd.notna(bien.get(cle)) and str(bien.get(cle)).strip()]
+        adresse = morceaux[0] if morceaux else ""
+        ville = " ".join(morceaux[1:])
+        if ville and ville not in adresse:
+            adresse = f"{adresse}, {ville}" if adresse else ville
+    st.caption((f"Adresse à saisir : {adresse}. " if adresse else "")
+               + "Téléchargez le PDF produit par Géorisques, puis déposez-le ici avec sa date du jour.")
+
+
 def documents_logement(existing: pd.DataFrame) -> None:
     """Diagnostics et documents déposés une fois par logement, réutilisés à chaque bail tant qu'ils sont valides."""
     st.caption("Déposez ici le DPE, le CREP, les états électricité/gaz, l'ERP… une seule fois par logement. "
@@ -742,6 +756,8 @@ def documents_logement(existing: pd.DataFrame) -> None:
         type_document = st.selectbox("Type de document", types, key=f"property_document_type_{choice}")
         if type_document in AIDE_VALIDITE:
             st.caption("Validité : " + AIDE_VALIDITE[type_document])
+        if type_document == ERP:
+            lien_etat_des_risques(bien if bien_id is not None else None)
         with st.form(f"property_document_upload_{choice}", clear_on_submit=True):
             fichier = st.file_uploader("Fichier (PDF ou image)", type=["pdf", "png", "jpg", "jpeg"])
             c1, c2 = st.columns(2)
@@ -1273,6 +1289,9 @@ def contrat_et_documents() -> None:
         afficher_tableau(pd.DataFrame([{"Annexe": ligne["annexe"], "Statut": ICONES_ANNEXE.get(ligne["statut"], ligne["statut"]),
                                         "Fichier": ligne["fichier"] or "", "Expire le": ligne["expiration"], "Règle": ligne["raison"]} for ligne in lignes]),
                          hide_index=True, width="stretch")
+        if any(ligne["annexe"] == "État des risques (ERP)" and ligne["statut"] in ("manquante", "expirée") for ligne in lignes):
+            st.markdown("**État des risques manquant ou trop ancien** : générez-le, puis déposez-le dans Appartements → Documents du logement.")
+            lien_etat_des_risques(bail)
         choix = choix_annexes_bail(int(bail_id))
         inverse = {valeur: cle for cle, valeur in CHOIX_ANNEXE.items()}
         with st.form(f"contract_annexes_{bail_id}"):

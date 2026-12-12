@@ -122,7 +122,7 @@ Les sauvegardes automatiques couvrent la base MariaDB ; les documents, relevés 
 
 ### Baux, documents et états des lieux
 
-- **Documents du logement** (Appartements → *Documents du logement*) : déposez une seule fois le DPE, le constat plomb (CREP), les états électricité et gaz, l'état des risques (ERP), l'amiante, le bruit, la surface ou l'extrait du règlement de copropriété. La validité est calculée à partir de la date de réalisation : DPE 10 ans (DPE antérieurs au 1er juillet 2021 : fin 2022 ou fin 2024), CREP 6 ans s'il révèle du plomb, électricité et gaz 6 ans, ERP 6 mois. Le tableau indique les diagnostics attendus pour le logement (CREP si construit avant 1949, règlement si copropriété, gaz si le chauffage ou l'eau chaude est au gaz). La notice d'information et la grille de vétusté se déposent dans *Documents communs à tous les logements*. Les DPE déposés avec l'ancienne version sont repris automatiquement.
+- **Documents du logement** (Appartements → *Documents du logement*) : déposez une seule fois le DPE, le constat plomb (CREP), les états électricité et gaz, l'état des risques (ERP), l'amiante, le bruit, la surface ou l'extrait du règlement de copropriété. La validité est calculée à partir de la date de réalisation : DPE 10 ans (DPE antérieurs au 1er juillet 2021 : fin 2022 ou fin 2024), CREP 6 ans s'il révèle du plomb, électricité et gaz 6 ans, ERP 6 mois. Le tableau indique les diagnostics attendus pour le logement (CREP si construit avant 1949, règlement si copropriété, gaz si le chauffage ou l'eau chaude est au gaz). La notice d'information et la grille de vétusté se déposent dans *Documents communs à tous les logements*. Les DPE déposés avec l'ancienne version sont repris automatiquement. Pour l'état des risques, le bouton *Générer l'état des risques sur Géorisques* ouvre le service officiel ERRIAL (errial.georisques.gouv.fr) et rappelle l'adresse du logement. Téléchargez le PDF obtenu, puis déposez-le ici. Le même bouton apparaît dans l'étape *2. Annexes* du bail lorsque ce document manque ou a plus de 6 mois. Il est obligatoire si le logement se trouve dans une zone à risque réglementée : plan de prévention des risques, sismicité 2 à 5, radon niveau 3, recul du trait de côte ou débroussaillement obligatoire.
 - **Contrat et documents** (Locations), par bail :
   1. *Clauses du contrat* : date et lieu de signature, autres preneurs (solidaires), mode de paiement, garantie (caution ou Visale), travaux depuis le précédent locataire, dernier loyer du précédent locataire (proposé d'après l'historique s'il est parti depuis moins de 18 mois), date de révision et IRL de référence, zone tendue, servitude de résidence principale, conditions particulières.
   2. *Annexes* : statut de chaque annexe à la date de signature, d'après les documents du logement et du bail. Réglage manuel possible : « Non applicable » ou « Remise sur papier ».
@@ -138,6 +138,7 @@ Sources juridiques, vérifiées le 12/12/2026 :
 - décrets n° 87-712 et 87-713 du 26 août 1987 (réparations locatives, charges) ;
 - décret n° 2002-120 du 30 janvier 2002 (décence) ;
 - loi n° 2023-668 du 27 juillet 2023 (clause résolutoire) ;
+- code de l'environnement, articles L125-5 et R125-23 à R125-27 (état des risques), d'après Service-Public.fr F12239 (vérifiée le 28/09/2026) ;
 - IRL : séries INSEE 001515333 (Métropole), 010760507 (Corse) et 010760509 (Outre-mer).
 
 Faites relire le modèle par un professionnel en cas de situation particulière : colocation, meublé, logement conventionné, zone d'encadrement des loyers.
@@ -220,7 +221,7 @@ The dashboard lists reminders (rent reviews due, arrears, missing CAF, deposits 
 
 ### Leases, documents, and inventories
 
-- **Property documents** (*Appartements → Documents du logement*): upload the DPE and other diagnostics once per property. Their validity is computed from the survey date. The list shows which diagnostics the property needs. The tenant information notice and wear grid are uploaded once for all properties. DPE files from earlier versions are migrated automatically.
+- **Property documents** (*Appartements → Documents du logement*): upload the DPE and other diagnostics once per property. Their validity is computed from the survey date. The list shows which diagnostics the property needs. The tenant information notice and wear grid are uploaded once for all properties. DPE files from earlier versions are migrated automatically. For the risk statement (*État des risques*), the *Générer l'état des risques sur Géorisques* button opens the official ERRIAL service (errial.georisques.gouv.fr) and shows the property address. Download the PDF it produces and upload it here. The same button appears in step *2. Annexes* of a lease when the statement is missing or older than 6 months. It is required when the property lies in a regulated risk zone.
 - **Contract and documents** (*Locations → Contrat et documents*), per lease:
   1. lease clauses: signature date and place, co-tenants, payment method, guarantee, works, previous tenant's rent, IRL reference, special conditions;
   2. annex status;
