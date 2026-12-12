@@ -1296,6 +1296,17 @@ def assurances_des_baux_actifs() -> pd.DataFrame:
            WHERE b.actif=TRUE""", {"type": "Attestation d'assurance"})
 
 
+def modifier_document_bien(document_id: int, bien_id: int | None, type_document: str, chemin_fichier: str | None,
+                           date_realisation: date | None, date_expiration: date | None, notes: str | None) -> None:
+    """Corrige le logement, le type, les dates ou les notes d'un document déjà déposé."""
+    execute(
+        """UPDATE documents_bien SET bien_id=:bien_id, type_document=:type_document, chemin_fichier=:chemin_fichier,
+                  date_realisation=:date_realisation, date_expiration=:date_expiration, notes=:notes WHERE id=:id""",
+        {"id": int(document_id), "bien_id": bien_id, "type_document": type_document, "chemin_fichier": chemin_fichier,
+         "date_realisation": date_realisation, "date_expiration": date_expiration, "notes": notes},
+    )
+
+
 def supprimer_document_bien(document_id: int) -> str | None:
     chemin = scalar("SELECT chemin_fichier FROM documents_bien WHERE id=:id", {"id": int(document_id)})
     execute("DELETE FROM documents_bien WHERE id=:id", {"id": int(document_id)})

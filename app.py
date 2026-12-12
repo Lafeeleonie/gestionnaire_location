@@ -19,7 +19,7 @@ from metier.database import (
     reglements_du_bail, restituer_depot, supprimer_ecriture_manuelle, supprimer_reglement,
     appliquer_revision_loyer, enregistrer_revision_loyer, historique_revisions_loyer, indices_irl,
     assurances_des_baux_actifs, choix_annexes_bail, documents_bien, documents_bien_actuels, documents_du_bail, enregistrer_document_bien,
-    importer_indices_irl, indice_irl_publie_au, loyer_du_precedent_locataire, modifier_contrat_bail, supprimer_document_bien,
+    importer_indices_irl, indice_irl_publie_au, loyer_du_precedent_locataire, modifier_contrat_bail, modifier_document_bien, supprimer_document_bien,
     supprimer_document_locatif, tous_les_baux,
     archiver_bail_final, marquer_lettre_preparee, organisation, property_options, query, sauvegarder_annexe_bail, sauvegarder_organisation, scalar, terminer_bail, tenant_options, enregistrer_document_locataire, enregistrer_document_locatif, documents_du_locataire, enregistrer_releve_bancaire, releves_bancaires_enregistres,
 )
@@ -28,7 +28,8 @@ from metier.alertes import alertes_caf, alertes_depots, alertes_documents, alert
 from metier.authentification import NOM_COOKIE_SESSION, LimiteurTentatives, creer_jeton_souvenir, jeton_session_valide
 from metier.diagnostics import (AIDE_VALIDITE, ASSURANCE, DPE, ERP, URL_ETAT_DES_RISQUES, TYPES_DOCUMENTS_BAIL, TYPES_DOCUMENTS_BIEN, TYPES_DOCUMENTS_COMMUNS,
                                 annexes_attendues, date_expiration_document, statut_annexes, statut_validite)
-from metier.documents import (assembler_pdf, chemin_document, chemin_relatif, effacer_document, lire_document, sauvegarder_document_bien,
+from metier.documents import (assembler_pdf, chemin_document, chemin_relatif, deplacer_document_bien, effacer_document, lire_document,
+                              sauvegarder_document_bien,
                               sauvegarder_document_locatif, sauvegarder_releve_bancaire)
 from metier.etat_des_lieux import TYPES_PIECES, DonneesEtatDesLieux, Piece, compteurs_par_defaut, generer_etat_des_lieux, pieces_par_defaut
 from metier.irl_insee import SERIES_IRL, telecharger_indices
@@ -789,7 +790,7 @@ def documents_logement(existing: pd.DataFrame) -> None:
     for _, document in documents.iterrows():
         validite = statut_validite(document.date_expiration, today)
         expiration = "" if pd.isna(document.date_expiration) else f" — expire le {en_date(document.date_expiration).strftime('%d/%m/%Y')}"
-        c1, c2, c3 = st.columns([5, 1.4, 1])
+        c1, c2, c3, c4 = st.columns([5, 1.4, 1.2, 1])
         c1.markdown(f"**{document.type_document}** · {document.nom_fichier} · {validite}{expiration}"
                     + (f"  \n:gray[{document.notes}]" if isinstance(document.notes, str) and document.notes else ""))
         contenu = lire_document(document.chemin_fichier)
@@ -798,9 +799,44 @@ def documents_logement(existing: pd.DataFrame) -> None:
                                key=f"property_document_download_{document.id}")
         else:
             c2.caption("Fichier introuvable")
-        if c3.button("Supprimer", key=f"property_document_delete_{document.id}"):
+        with c3.popover("Modifier"):
+            modifier_document_logement(document, options)
+        if c4.button("Supprimer", key=f"property_document_delete_{document.id}"):
             effacer_document(supprimer_document_bien(int(document.id)))
             st.rerun()
+
+
+def modifier_document_logement(document, options: dict[int, str]) -> None:
+    """Corrige un document déjà déposé : logement (le fichier suit), type, dates et notes."""
+    actuel = 0 if pd.isna(document.bien_id) else int(document.bien_id)
+    types = list(dict.fromkeys(TYPES_DOCUMENTS_BIEN + TYPES_DOCUMENTS_COMMUNS + [document.type_document]))
+    with st.form(f"property_document_edit_{document.id}"):
+        st.caption(document.nom_fichier)
+        cible = st.selectbox("Logement", list(options), index=list(options).index(actuel) if actuel in options else 0, format_func=options.get)
+        type_document = st.selectbox("Type de document", types, index=types.index(document.type_document))
+        realisation = st.date_input("Date de réalisation / du document", value=None if pd.isna(document.date_realisation) else en_date(document.date_realisation),
+                                    format="DD/MM/YYYY")
+        expiration = st.date_input("Date d'expiration", value=None if pd.isna(document.date_expiration) else en_date(document.date_expiration),
+                                   format="DD/MM/YYYY", help="Laissez vide pour la recalculer d'après le type et la date de réalisation.")
+        notes = st.text_input("Notes", value=document.notes if isinstance(document.notes, str) else "")
+        if not st.form_submit_button("Enregistrer les modifications", type="primary"):
+            return
+    bien_id = None if cible == 0 else int(cible)
+    if expiration is None:
+        expiration = date_expiration_document(type_document, realisation)
+    chemin, origine = document.chemin_fichier, chemin_document(document.chemin_fichier)
+    if cible != actuel or type_document != document.type_document:
+        chemin = deplacer_document_bien(document.chemin_fichier, bien_id, options[cible], type_document)
+    try:
+        modifier_document_bien(int(document.id), bien_id, type_document, chemin, realisation, expiration, notes.strip() or None)
+    except Exception:
+        deplace = chemin_document(chemin)
+        if origine is not None and deplace is not None and deplace != origine:
+            deplace.replace(origine)
+        raise
+    st.session_state["property_document_message"] = (
+        f"{document.nom_fichier} déplacé vers « {options[cible]} »." if cible != actuel else f"{document.nom_fichier} mis à jour.")
+    st.rerun()
 
 
 def tenants() -> None:

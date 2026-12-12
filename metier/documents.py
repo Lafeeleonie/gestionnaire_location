@@ -41,11 +41,15 @@ RACINE_DOCUMENTS_BIENS = RACINE_PROJET / "data" / "documents" / "biens"
 RACINES_AUTORISEES = (RACINE_PROJET / "data" / "documents", RACINE_PROJET / "data" / "diagnostics")
 
 
+def _dossier_document_bien(bien_id: int | None, nom_bien: str, categorie: str) -> Path:
+    dossier_bien = f"{bien_id:04d}_{_nom_securise(nom_bien)}" if bien_id is not None else "communs"
+    return RACINE_DOCUMENTS_BIENS / dossier_bien / _nom_securise(categorie)
+
+
 def sauvegarder_document_bien(bien_id: int | None, nom_bien: str, categorie: str, nom_fichier: str,
                               contenu: bytes, prefixe: str = "") -> Path:
     """Enregistre un document de logement (ou commun à tous les logements) et renvoie son chemin."""
-    dossier_bien = f"{bien_id:04d}_{_nom_securise(nom_bien)}" if bien_id is not None else "communs"
-    dossier = RACINE_DOCUMENTS_BIENS / dossier_bien / _nom_securise(categorie)
+    dossier = _dossier_document_bien(bien_id, nom_bien, categorie)
     dossier.mkdir(parents=True, exist_ok=True)
     empreinte = sha256(contenu).hexdigest()[:8]
     chemin = dossier / f"{prefixe + '_' if prefixe else ''}{empreinte}_{_nom_securise(nom_fichier)}"
@@ -66,6 +70,25 @@ def chemin_document(relatif: str | None) -> Path | None:
     if any(racine.resolve() in chemin.parents for racine in RACINES_AUTORISEES) and chemin.is_file():
         return chemin
     return None
+
+
+def deplacer_document_bien(relatif: str | None, bien_id: int | None, nom_bien: str, categorie: str) -> str | None:
+    """Range le fichier dans le dossier d'un autre logement ou d'une autre catégorie et renvoie son nouveau chemin relatif.
+
+    Le nom du fichier est conservé. Si le fichier est introuvable, le chemin d'origine est renvoyé inchangé."""
+    source = chemin_document(relatif)
+    if source is None:
+        return relatif
+    destination = _dossier_document_bien(bien_id, nom_bien, categorie) / source.name
+    if destination.resolve() != source:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if destination.exists() and destination.read_bytes() != source.read_bytes():
+            destination = destination.with_name(f"{sha256(source.read_bytes()).hexdigest()[:8]}_{source.name}")
+        if destination.exists():
+            source.unlink()
+        else:
+            source.replace(destination)
+    return chemin_relatif(destination)
 
 
 def lire_document(relatif: str | None) -> bytes | None:

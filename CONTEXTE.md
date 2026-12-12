@@ -24,6 +24,8 @@
 
 ## Dernière mise à jour
 
+- 12 décembre 2026 (Claude) — Documents du logement : bouton « Modifier » pour changer le logement, le type, les dates et les notes d'un document déposé. Le fichier est déplacé avec `deplacer_document_bien`, sans jamais écraser un fichier existant. Aucune migration. Vérifications : 66 tests `unittest`, parcours AppTest de déplacement sur MariaDB de test avec des fichiers dans un dossier temporaire.
+
 - 12 décembre 2026 (Codex) — Colonnes du suivi général réordonnées avec le solde du bail en dernier. README actualisé en français et en anglais. AppTest vérifie l’ordre et les montants sur données fictives. Les 65 tests unitaires passent.
 
 - 12 décembre 2026 (Claude) — Lien vers le service ERRIAL de Géorisques pour générer l'état des risques. Il figure dans Appartements → Documents du logement et dans l'étape « 2. Annexes » quand ce document manque ou a expiré. L'aide précise les zones où il est obligatoire (L125-5 du code de l'environnement, Service-Public.fr F12239). Vérifications : tests `unittest` et AppTest des deux écrans. Point ouvert : l'application réclame encore l'état des risques pour tout logement, sans contrôler si la commune est exposée.

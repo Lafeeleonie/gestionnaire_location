@@ -126,6 +126,29 @@ class DiagnosticsTests(unittest.TestCase):
                 self.assertEqual(documents.lire_document("data/diagnostics/bien_1_dpe.pdf"), b"%PDF")
                 self.assertIsNone(documents.chemin_document("data\\diagnostics\\..\\..\\secret.txt"))
 
+    def test_deplacer_un_document_vers_un_autre_logement(self):
+        with tempfile.TemporaryDirectory() as dossier:
+            racine = Path(dossier)
+            ancien = racine / "data" / "diagnostics" / "bien_1_dpe.pdf"
+            ancien.parent.mkdir(parents=True)
+            ancien.write_bytes(b"%PDF-1")
+            with mock.patch.object(documents, "RACINE_PROJET", racine), \
+                    mock.patch.object(documents, "RACINE_DOCUMENTS_BIENS", racine / "data" / "documents" / "biens"), \
+                    mock.patch.object(documents, "RACINES_AUTORISEES", (racine / "data" / "documents", racine / "data" / "diagnostics")):
+                nouveau = documents.deplacer_document_bien("data\\diagnostics\\bien_1_dpe.pdf", 3, "4 rue Test - 1er", "DPE")
+                self.assertEqual(nouveau, "data/documents/biens/0003_4_rue_Test_-_1er/DPE/bien_1_dpe.pdf")
+                self.assertFalse(ancien.exists())
+                self.assertEqual(documents.lire_document(nouveau), b"%PDF-1")
+                # Même nom, contenu différent : rien n'est écrasé.
+                autre = racine / "data" / "documents" / "biens" / "0001_Studio" / "DPE" / "bien_1_dpe.pdf"
+                autre.parent.mkdir(parents=True)
+                autre.write_bytes(b"%PDF-2")
+                renomme = documents.deplacer_document_bien(nouveau, 1, "Studio", "DPE")
+                self.assertNotEqual(renomme, "data/documents/biens/0001_Studio/DPE/bien_1_dpe.pdf")
+                self.assertEqual(documents.lire_document(renomme), b"%PDF-1")
+                self.assertEqual(autre.read_bytes(), b"%PDF-2")
+                self.assertEqual(documents.deplacer_document_bien("data/documents/absent.pdf", 1, "Studio", "DPE"), "data/documents/absent.pdf")
+
 
 class EtatDesLieuxTests(unittest.TestCase):
     def test_pieces_par_defaut(self):
