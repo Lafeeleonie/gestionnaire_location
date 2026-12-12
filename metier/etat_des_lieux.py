@@ -41,10 +41,24 @@ ETATS = ["Mauvais", "Moyen", "Bon", "Très bon"]
 
 
 @dataclass
+class ElementEtat:
+    """Élément examiné dans une pièce : cotation (une valeur d'ETATS ou vide = à remplir à la main) et commentaire."""
+    nom: str
+    etat: str = ""
+    commentaire: str = ""
+
+
+@dataclass
 class Piece:
     nom: str
     type_piece: str
     observations: str = ""
+    elements: list[ElementEtat] | None = None  # None : liste type de la pièce, à remplir à la main
+
+    def elements_examines(self) -> list[ElementEtat]:
+        if self.elements is not None:
+            return self.elements
+        return [ElementEtat(nom) for nom in elements_par_defaut(self.type_piece)]
 
 
 @dataclass(frozen=True)
@@ -74,6 +88,22 @@ class DonneesEtatDesLieux:
     mandataire: str = ""
     grille_vetuste: str = ""
     photos: list[PhotoEtatDesLieux] = field(default_factory=list)
+
+
+def elements_par_defaut(type_piece: str) -> list[str]:
+    return TYPES_PIECES.get(type_piece, ELEMENTS_COMMUNS) + ["Propreté et désordres sanitaires"]
+
+
+def piece_vers_dict(piece: Piece) -> dict:
+    """Forme enregistrable (JSON) d'une pièce remplie."""
+    return {"nom": piece.nom, "type": piece.type_piece, "observations": piece.observations,
+            "elements": [{"nom": e.nom, "etat": e.etat, "commentaire": e.commentaire} for e in piece.elements_examines()]}
+
+
+def piece_depuis_dict(donnees: dict) -> Piece:
+    return Piece(str(donnees.get("nom") or ""), str(donnees.get("type") or ""), str(donnees.get("observations") or ""),
+                 [ElementEtat(str(e.get("nom") or ""), e.get("etat") if e.get("etat") in ETATS else "", str(e.get("commentaire") or ""))
+                  for e in donnees.get("elements") or [] if str(e.get("nom") or "").strip()])
 
 
 def pieces_par_defaut(nombre_pieces: float | None, annexes: str = "") -> list[Piece]:
@@ -177,12 +207,13 @@ def generer_etat_des_lieux(donnees: DonneesEtatDesLieux) -> bytes:
     logement.setStyle(TableStyle(grille + [("BACKGROUND", (0, 0), (0, -1), colors.HexColor("#EEF0F1")), ("FONTNAME", (0, 0), (0, -1), "Helvetica-Bold")]))
     histoire.append(logement)
 
-    histoire.append(Paragraph("Relevé des compteurs individuels", section))
-    lignes_compteurs = [["Compteur", "N° / emplacement", "Index (jour / HP)", "Index (nuit / HC)"]]
-    lignes_compteurs += [[nom, "", "", ""] for nom in donnees.compteurs]
-    compteurs = Table(lignes_compteurs, colWidths=[largeur * 0.28, largeur * 0.32, largeur * 0.2, largeur * 0.2], rowHeights=[None] + [0.75 * cm] * len(donnees.compteurs))
-    compteurs.setStyle(TableStyle(grille + entete))
-    histoire.append(compteurs)
+    if donnees.compteurs:
+        histoire.append(Paragraph("Relevé des compteurs individuels", section))
+        lignes_compteurs = [["Compteur", "N° / emplacement", "Index (jour / HP)", "Index (nuit / HC)"]]
+        lignes_compteurs += [[nom, "", "", ""] for nom in donnees.compteurs]
+        compteurs = Table(lignes_compteurs, colWidths=[largeur * 0.28, largeur * 0.32, largeur * 0.2, largeur * 0.2], rowHeights=[None] + [0.75 * cm] * len(donnees.compteurs))
+        compteurs.setStyle(TableStyle(grille + entete))
+        histoire.append(compteurs)
 
     histoire.append(Paragraph("Clés et moyens d'accès", section))
     lignes_cles = [["Désignation", "Nombre remis" if not donnees.sortie else "Nombre restitué", "Observations"]]
@@ -199,12 +230,15 @@ def generer_etat_des_lieux(donnees: DonneesEtatDesLieux) -> bytes:
 
     largeurs = [largeur * 0.27] + [largeur * 0.085] * 4 + [largeur * 0.39]
     for piece in donnees.pieces:
-        elements = TYPES_PIECES.get(piece.type_piece, ELEMENTS_COMMUNS) + ["Propreté et désordres sanitaires"]
+        elements = piece.elements_examines()
         lignes = [[piece.nom] + ETATS + ["Commentaires"]]
-        lignes += [[_p(element, cellule), "", "", "", "", ""] for element in elements]
-        tableau = Table(lignes, colWidths=largeurs, rowHeights=[None] + [0.72 * cm] * len(elements), repeatRows=1)
+        lignes += [[_p(element.nom, cellule)] + ["X" if element.etat == etat else "" for etat in ETATS] + [_p(element.commentaire, cellule)]
+                   for element in elements]
+        # Ligne vide à remplir à la main si l'élément n'est pas coté ; hauteur libre dès qu'un commentaire est saisi.
+        hauteurs = [None] + [None if element.commentaire else 0.72 * cm for element in elements]
+        tableau = Table(lignes, colWidths=largeurs, rowHeights=hauteurs, repeatRows=1)
         tableau.setStyle(TableStyle(grille + entete + [
-            ("ALIGN", (1, 0), (4, -1), "CENTER"), ("FONTSIZE", (1, 0), (4, 0), 7.2),
+            ("ALIGN", (1, 0), (4, -1), "CENTER"), ("FONTSIZE", (1, 0), (4, 0), 7.2), ("FONTNAME", (1, 1), (4, -1), "Helvetica-Bold"),
             ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F6F7F8")]),
         ]))
         commentaire = Table([[_p(f"Commentaire global sur la pièce :\n{piece.observations}", petit)]],

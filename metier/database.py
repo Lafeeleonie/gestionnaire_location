@@ -1,6 +1,7 @@
 """Accès MariaDB et modèle de données de Gestion Location."""
 from __future__ import annotations
 
+import json
 import os
 import re
 from pathlib import Path
@@ -366,6 +367,12 @@ def initialise_database() -> None:
             mode_generation ENUM('brouillon','final') NOT NULL, hash_contenu CHAR(64) NOT NULL,
             pdf LONGBLOB NOT NULL, rapport_controle TEXT, genere_le TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             CONSTRAINT fk_archive_bail FOREIGN KEY (bail_id) REFERENCES baux(id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+        """CREATE TABLE IF NOT EXISTS etats_des_lieux (
+            id INT AUTO_INCREMENT PRIMARY KEY, bail_id INT NOT NULL, sortie BOOLEAN NOT NULL DEFAULT FALSE,
+            date_etat DATE NULL, contenu LONGTEXT NOT NULL, modifie_le TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+            UNIQUE KEY uq_etat_des_lieux (bail_id,sortie),
+            CONSTRAINT fk_etat_des_lieux_bail FOREIGN KEY (bail_id) REFERENCES baux(id)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
         """CREATE TABLE IF NOT EXISTS documents_locatifs (
             id INT AUTO_INCREMENT PRIMARY KEY, bail_id INT NOT NULL, locataire_id INT NOT NULL,
@@ -1340,6 +1347,25 @@ def archives_du_bail(bail_id: int) -> pd.DataFrame:
 
 def pdf_archive_bail(archive_id: int) -> bytes | None:
     return scalar("SELECT pdf FROM archives_baux WHERE id=:id", {"id": int(archive_id)})
+
+
+def etat_des_lieux_enregistre(bail_id: int, sortie: bool) -> dict | None:
+    """Saisie enregistrée de l'état des lieux d'entrée ou de sortie du bail (pièces, cotations, clés…), ou None."""
+    ligne = query("SELECT contenu, modifie_le FROM etats_des_lieux WHERE bail_id=:bail_id AND sortie=:sortie",
+                  {"bail_id": int(bail_id), "sortie": bool(sortie)})
+    if ligne.empty:
+        return None
+    contenu = json.loads(ligne.iloc[0].contenu)
+    contenu["modifie_le"] = ligne.iloc[0].modifie_le
+    return contenu
+
+
+def enregistrer_etat_des_lieux(bail_id: int, sortie: bool, date_etat: date | None, contenu: dict) -> None:
+    """Une saisie par bail et par type : l'enregistrement remplace la précédente (le PDF signé reste une pièce du bail)."""
+    execute("""INSERT INTO etats_des_lieux (bail_id, sortie, date_etat, contenu) VALUES (:bail_id, :sortie, :date_etat, :contenu)
+               ON DUPLICATE KEY UPDATE date_etat=VALUES(date_etat), contenu=VALUES(contenu)""",
+            {"bail_id": int(bail_id), "sortie": bool(sortie), "date_etat": date_etat,
+             "contenu": json.dumps(contenu, ensure_ascii=False, default=str)})
 
 
 def modifier_equipements_bien(bien_id: int, cuisine: str | None, sanitaires: str | None, parties_communes: str | None,

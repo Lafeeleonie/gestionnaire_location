@@ -21,7 +21,7 @@ from metier.database import (
     assurances_des_baux_actifs, choix_annexes_bail, documents_bien, documents_bien_actuels, documents_du_bail, enregistrer_document_bien,
     importer_indices_irl, indice_irl_publie_au, loyer_du_precedent_locataire, modifier_contrat_bail, modifier_document_bien, supprimer_document_bien,
     supprimer_document_locatif, tous_les_baux,
-    archiver_bail_final, archives_du_bail, pdf_archive_bail, modifier_equipements_bien, situation_precedent_locataire, marquer_lettre_preparee, organisation, property_options, query, sauvegarder_annexe_bail, sauvegarder_organisation, scalar, terminer_bail, tenant_options, enregistrer_document_locataire, enregistrer_document_locatif, documents_du_locataire, enregistrer_releve_bancaire, releves_bancaires_enregistres,
+    archiver_bail_final, archives_du_bail, pdf_archive_bail, etat_des_lieux_enregistre, enregistrer_etat_des_lieux, modifier_equipements_bien, situation_precedent_locataire, marquer_lettre_preparee, organisation, property_options, query, sauvegarder_annexe_bail, sauvegarder_organisation, scalar, terminer_bail, tenant_options, enregistrer_document_locataire, enregistrer_document_locatif, documents_du_locataire, enregistrer_releve_bancaire, releves_bancaires_enregistres,
 )
 from metier.bail import (FORMES_BAILLEUR, GARANTIES, MODES_PAIEMENT, RELATIONS_PRENEURS, STATUTS_LOCATAIRE, AnnexData, LandlordData, build_lease_data,
                          calculer_premiere_echeance_prorata, format_address, generate_lease_document, landlord_identity)
@@ -33,7 +33,8 @@ from metier.documents import (assembler_pdf, chemin_document, chemin_relatif, de
                               sauvegarder_document_bien,
                               sauvegarder_document_locatif, sauvegarder_releve_bancaire)
 from metier.reglement_interieur import DonneesReglement, generer_reglement_interieur
-from metier.etat_des_lieux import TYPES_PIECES, DonneesEtatDesLieux, PhotoEtatDesLieux, Piece, compteurs_par_defaut, generer_etat_des_lieux, pieces_par_defaut
+from metier.etat_des_lieux import (ETATS, TYPES_PIECES, DonneesEtatDesLieux, ElementEtat, PhotoEtatDesLieux, Piece, compteurs_par_defaut,
+                                   elements_par_defaut, generer_etat_des_lieux, piece_vers_dict, pieces_par_defaut)
 from metier.irl_insee import SERIES_IRL, telecharger_indices
 from metier.quittances import make_receipt, make_revision_letter
 from metier.caf import bail_caf_individuel, mois_concerne_par_defaut, mois_precedent, mois_proposables, mois_suivant, repartition_caf_collective, suivi_caf_annuel
@@ -1343,6 +1344,138 @@ def index_ou_zero(options: list, value) -> int:
     return options.index(value) if value in options else 0
 
 
+def _cle_unique(vues: dict, base: str) -> str:
+    vues[base] = vues.get(base, 0) + 1
+    return base if vues[base] == 1 else f"{base}_{vues[base]}"
+
+
+def etat_des_lieux_du_bail(bail, bail_id: int, details_sci: dict, start: date) -> None:
+    """Saisie de l'état des lieux pièce par pièce (cotation et commentaire par élément), enregistrée et imprimable remplie."""
+    sortie = st.radio("État des lieux", ["Entrée", "Sortie"], horizontal=True, index=0 if bool(bail.active) else 1, key=f"edl_type_{bail_id}") == "Sortie"
+    base = f"edl_{bail_id}_{int(sortie)}"
+    k = f"{base}_v{st.session_state.get(f'{base}_version', 0)}"
+    message = st.session_state.pop(f"{base}_message", None)
+    if message:
+        st.success(message)
+    enregistre = etat_des_lieux_enregistre(bail_id, sortie)
+    entree = etat_des_lieux_enregistre(bail_id, False) if sortie else None
+    if enregistre:
+        st.caption(f"Saisie enregistrée le {pd.Timestamp(enregistre['modifie_le']).strftime('%d/%m/%Y à %H:%M')} : vous pouvez la reprendre et la modifier.")
+    elif entree:
+        st.caption("Les pièces et les éléments sont repris de l'état des lieux d'entrée enregistré ; la colonne « À l'entrée » rappelle sa cotation.")
+    source = enregistre or ({"pieces": [{**piece, "observations": "", "elements": [{"nom": e["nom"]} for e in piece.get("elements", [])]}
+                                        for piece in entree.get("pieces", [])]} if entree else {})
+
+    fin = None if pd.isna(bail.end_date) else en_date(bail.end_date)
+    date_saisie = en_date(source["date_etat"]) if source.get("date_etat") else None
+    c1, c2, c3 = st.columns(3)
+    date_edl = c1.date_input("Date de l'état des lieux", value=date_saisie or ((fin or date.today()) if sortie else start), format="DD/MM/YYYY", key=f"{k}_date")
+    date_vide = c2.checkbox("Laisser la date en blanc", value=bool(source.get("date_vide")), key=f"{k}_blank")
+    date_entree = c3.date_input("Date de l'état des lieux d'entrée", value=en_date(source["date_entree"]) if source.get("date_entree") else start,
+                                format="DD/MM/YYYY", key=f"{k}_entry") if sortie else None
+
+    st.markdown("**Pièces** — ajoutez, renommez ou supprimez des lignes ; le type propose la liste d'éléments à examiner.")
+    pieces_source = source.get("pieces") or [piece_vers_dict(piece) for piece in
+                                              pieces_par_defaut(None if pd.isna(bail.rooms) else float(bail.rooms), texte_ou_vide(bail.parties_annexes))]
+    liste = st.data_editor(pd.DataFrame([{"Pièce": piece["nom"], "Type": piece["type"]} for piece in pieces_source]), num_rows="dynamic",
+                           hide_index=True, width="stretch", key=f"{k}_rooms", column_config={
+                               "Pièce": st.column_config.TextColumn(required=True), "Type": st.column_config.SelectboxColumn(options=list(TYPES_PIECES), required=True)})
+    par_piece = {(piece["nom"], piece["type"]): piece for piece in pieces_source}
+    cotes_entree = {(piece["nom"], element["nom"]): element.get("etat", "") for piece in (entree or {}).get("pieces", [])
+                    for element in piece.get("elements", [])} if sortie else {}
+
+    st.markdown("**État de chaque pièce** — cotez chaque élément et décrivez les défauts (nature, emplacement, étendue). "
+                "Un élément non coté reste à cocher à la main sur le document imprimé.")
+    pieces_remplies, vues = [], {}
+    for _, ligne in liste.iterrows():
+        nom, type_piece = ligne["Pièce"], ligne["Type"]
+        if not (isinstance(nom, str) and nom.strip() and type_piece in TYPES_PIECES):
+            continue
+        nom = nom.strip()
+        enregistree = par_piece.get((nom, type_piece))
+        elements = (enregistree or {}).get("elements") or [{"nom": element} for element in elements_par_defaut(type_piece)]
+        tableau = pd.DataFrame([{"Élément": e["nom"], **({"À l'entrée": cotes_entree.get((nom, e["nom"]), "")} if sortie else {}),
+                                 "État": e.get("etat") or None, "Commentaire": e.get("commentaire", "")} for e in elements])
+        cotes = sum(bool(e.get("etat")) for e in elements)
+        with st.expander(f"{nom} — {cotes} / {len(elements)} éléments cotés"):
+            cle = _cle_unique(vues, f"{k}_piece_{nom}_{type_piece}")
+            saisi = st.data_editor(tableau, num_rows="dynamic", hide_index=True, width="stretch", key=cle, column_config={
+                "Élément": st.column_config.TextColumn(required=True), "À l'entrée": st.column_config.TextColumn(disabled=True),
+                "État": st.column_config.SelectboxColumn(options=ETATS), "Commentaire": st.column_config.TextColumn(width="large")})
+            observations_piece = st.text_area("Commentaire global sur la pièce", value=(enregistree or {}).get("observations", ""), key=f"{cle}_obs")
+        pieces_remplies.append(Piece(nom, type_piece, observations_piece.strip(), [
+            ElementEtat(str(row["Élément"]).strip(), row["État"] if row["État"] in ETATS else "", texte_ou_vide(row["Commentaire"]).strip())
+            for _, row in saisi.iterrows() if isinstance(row["Élément"], str) and row["Élément"].strip()]))
+
+    cles_source = source.get("cles") or [[nom, ""] for nom in ("Logement", "Boîte aux lettres", "Badge / bip / digicode", "Cave / garage / local", "Autres")]
+    cles = st.data_editor(pd.DataFrame([{"Clé / accès": nom, "Nombre": nombre} for nom, nombre in cles_source]),
+                          num_rows="dynamic", hide_index=True, width="stretch", key=f"{k}_keys",
+                          column_config={"Clé / accès": st.column_config.TextColumn(required=True), "Nombre": st.column_config.TextColumn()})
+    compteurs_possibles = ["Électricité (n° PDL)", "Eau froide", "Eau chaude", "Gaz (n° PCE)", "Chauffage collectif (répartiteurs)"]
+    compteurs = st.multiselect("Compteurs à relever (facultatif)", compteurs_possibles, key=f"{k}_meters",
+                               default=[c for c in source["compteurs"] if c in compteurs_possibles] if "compteurs" in source
+                               else compteurs_par_defaut(texte_ou_vide(bail.chauffage), texte_ou_vide(bail.eau_chaude)),
+                               help="Videz la liste pour retirer le tableau des compteurs du document. La loi prévoit leur relevé lorsque "
+                                    "le logement a des compteurs individuels (article 3-2 de la loi de 1989), mais aucune sanction "
+                                    "ne frappe un état des lieux qui ne les mentionne pas.")
+    observations = st.text_area("Observations générales", value=source.get("observations", ""), key=f"{k}_observations")
+    c1, c2 = st.columns(2)
+    mandataire = c1.text_input("Mandataire éventuel (nom et adresse)", value=source.get("mandataire", ""), key=f"{k}_mandataire")
+    grille_vetuste = c2.text_input("Grille de vétusté convenue au bail", value=source.get("grille_vetuste", ""), key=f"{k}_vetuste")
+    liste_cles = [[str(row["Clé / accès"]), texte_ou_vide(row["Nombre"])] for _, row in cles.iterrows()
+                  if isinstance(row["Clé / accès"], str) and row["Clé / accès"].strip()]
+
+    if st.button("Enregistrer la saisie", type="primary", key=f"{k}_save"):
+        enregistrer_etat_des_lieux(bail_id, sortie, None if date_vide else date_edl, {
+            "date_etat": None if date_vide else date_edl, "date_vide": date_vide, "date_entree": date_entree,
+            "pieces": [piece_vers_dict(piece) for piece in pieces_remplies], "cles": liste_cles, "compteurs": compteurs,
+            "observations": observations, "mandataire": mandataire, "grille_vetuste": grille_vetuste})
+        st.session_state[f"{base}_version"] = st.session_state.get(f"{base}_version", 0) + 1
+        st.session_state[f"{base}_message"] = "État des lieux enregistré : vous pouvez le reprendre plus tard."
+        st.rerun()
+
+    with st.expander("Photographies"):
+        fichiers = st.file_uploader("Photographies à intégrer", type=["jpg", "jpeg", "png"], accept_multiple_files=True,
+                                     disabled=not pieces_remplies, key=f"edl_photos_{bail_id}_{sortie}")
+        photos = []
+        for index, fichier in enumerate(fichiers):
+            st.text(fichier.name)
+            c1, c2, c3 = st.columns(3)
+            cle = f"edl_photo_{bail_id}_{sortie}_{fichier.file_id}_{index}"
+            position = c1.selectbox("Pièce photographiée", list(range(len(pieces_remplies))),
+                                     index=None, format_func=lambda value: pieces_remplies[value].nom, key=f"{cle}_piece")
+            if position is None:
+                continue
+            piece = pieces_remplies[position]
+            element = c2.selectbox("Élément photographié", ["Vue générale", *[e.nom for e in piece.elements_examines()]], key=f"{cle}_element_{position}")
+            prise = c3.date_input("Date de prise de vue", value=None, format="DD/MM/YYYY", key=f"{cle}_date")
+            if prise is not None:
+                photos.append(PhotoEtatDesLieux(piece.nom, element, prise, fichier.getvalue()))
+        st.caption("Les photographies ne sont pas conservées par l'application : elles sont seulement intégrées au PDF téléchargé.")
+    if len(photos) < len(fichiers):
+        st.warning("Renseignez la date et la pièce de chaque photo avant de télécharger l'état des lieux.")
+        return
+    donnees = build_lease_data(bail, details_sci)
+    donnees_edl = DonneesEtatDesLieux(
+        sortie=sortie, date_etat=None if date_vide else date_edl, bailleur=details_sci["legal_name"] or "",
+        adresse_bailleur=str(details_sci["address"] or "").replace("\n", ", "), locataires=[tenant.full_name for tenant in donnees.tenants],
+        adresse_logement=format_address(donnees.property), type_logement=donnees.property.property_type,
+        surface=texte_ou_vide(bail.surface), pieces_principales="" if pd.isna(bail.rooms) else str(int(float(bail.rooms))),
+        pieces=pieces_remplies, compteurs=compteurs, cles=[tuple(cle) for cle in liste_cles],
+        date_entree=date_entree, observations=observations, mandataire=mandataire, grille_vetuste=grille_vetuste, photos=photos)
+    try:
+        pdf = generer_etat_des_lieux(donnees_edl)
+    except ValueError as exc:
+        st.error(str(exc))
+        return
+    type_nom = "sortie" if sortie else "entree"
+    st.download_button(f"Télécharger l'état des lieux {'de sortie' if sortie else 'd’entrée'} (PDF)", data=pdf,
+                       file_name=f"etat_des_lieux_{type_nom}_{nom_fichier_sur(bail.property_name)}_{nom_fichier_sur(bail.last_name)}.pdf",
+                       mime="application/pdf", key=f"edl_pdf_{bail_id}")
+    st.caption("Le PDF reprend la saisie affichée, même non enregistrée. Relisez-le ensemble, signez-le, remettez un exemplaire "
+               "à chaque partie, puis déposez le scan dans l'étape 5.")
+
+
 def contrat_et_documents() -> None:
     baux = tous_les_baux()
     if baux.empty:
@@ -1527,71 +1660,7 @@ def contrat_et_documents() -> None:
                                            key=f"lease_archive_dl_{int(archive.id)}")
 
     elif section == sections[3]:
-        sortie = st.radio("État des lieux", ["Entrée", "Sortie"], horizontal=True, index=0 if bool(bail.active) else 1, key=f"edl_type_{bail_id}") == "Sortie"
-        fin = None if pd.isna(bail.end_date) else en_date(bail.end_date)
-        c1, c2, c3 = st.columns(3)
-        date_edl = c1.date_input("Date de l'état des lieux", value=(fin or date.today()) if sortie else start, format="DD/MM/YYYY", key=f"edl_date_{bail_id}_{sortie}")
-        date_vide = c2.checkbox("Laisser la date en blanc", key=f"edl_blank_{bail_id}")
-        date_entree = c3.date_input("Date de l'état des lieux d'entrée", value=start, format="DD/MM/YYYY", key=f"edl_entry_{bail_id}") if sortie else None
-        st.markdown("**Pièces** — ajoutez, renommez ou supprimez des lignes ; le type choisit la liste d'éléments à examiner.")
-        defaut = pd.DataFrame([{"Pièce": piece.nom, "Type": piece.type_piece, "Observations": ""}
-                               for piece in pieces_par_defaut(None if pd.isna(bail.rooms) else float(bail.rooms), texte_ou_vide(bail.parties_annexes))])
-        pieces = st.data_editor(defaut, num_rows="dynamic", hide_index=True, width="stretch", key=f"edl_rooms_{bail_id}", column_config={
-            "Pièce": st.column_config.TextColumn(required=True), "Type": st.column_config.SelectboxColumn(options=list(TYPES_PIECES), required=True)})
-        compteurs_possibles = ["Électricité (n° PDL)", "Eau froide", "Eau chaude", "Gaz (n° PCE)", "Chauffage collectif (répartiteurs)"]
-        compteurs = st.multiselect("Compteurs à relever", compteurs_possibles, key=f"edl_meters_{bail_id}",
-                                   default=compteurs_par_defaut(texte_ou_vide(bail.chauffage), texte_ou_vide(bail.eau_chaude)))
-        cles = st.data_editor(pd.DataFrame([{"Clé / accès": nom, "Nombre": ""} for nom in ("Logement", "Boîte aux lettres", "Badge / bip / digicode", "Cave / garage / local", "Autres")]),
-                              num_rows="dynamic", hide_index=True, width="stretch", key=f"edl_keys_{bail_id}",
-                              column_config={"Clé / accès": st.column_config.TextColumn(required=True), "Nombre": st.column_config.TextColumn()})
-        donnees = build_lease_data(bail, details_sci)
-        locataires = [tenant.full_name for tenant in donnees.tenants]
-        pieces_valides = [Piece(str(row["Pièce"]), str(row["Type"]), texte_ou_vide(row["Observations"])) for _, row in pieces.iterrows()
-                          if isinstance(row["Pièce"], str) and row["Pièce"].strip() and row["Type"] in TYPES_PIECES]
-        with st.expander("Observations et photographies"):
-            observations = st.text_area("Observations générales", key=f"edl_observations_{bail_id}_{sortie}")
-            c1, c2 = st.columns(2)
-            mandataire = c1.text_input("Mandataire éventuel (nom et adresse)", key=f"edl_mandataire_{bail_id}_{sortie}")
-            grille_vetuste = c2.text_input("Grille de vétusté convenue au bail", key=f"edl_vetuste_{bail_id}_{sortie}")
-            fichiers = st.file_uploader("Photographies à intégrer", type=["jpg", "jpeg", "png"], accept_multiple_files=True,
-                                         disabled=not pieces_valides, key=f"edl_photos_{bail_id}_{sortie}")
-            photos = []
-            for index, fichier in enumerate(fichiers):
-                st.text(fichier.name)
-                c1, c2, c3 = st.columns(3)
-                cle = f"edl_photo_{bail_id}_{sortie}_{fichier.file_id}_{index}"
-                position = c1.selectbox("Pièce photographiée", list(range(len(pieces_valides))),
-                                         index=None, format_func=lambda value: pieces_valides[value].nom, key=f"{cle}_piece")
-                if position is None:
-                    continue
-                piece = pieces_valides[position]
-                element = c2.selectbox("Élément photographié", ["Vue générale", *TYPES_PIECES[piece.type_piece], "Propreté et désordres sanitaires"],
-                                        key=f"{cle}_element_{position}")
-                prise = c3.date_input("Date de prise de vue", value=None, format="DD/MM/YYYY", key=f"{cle}_date")
-                if prise is not None:
-                    photos.append(PhotoEtatDesLieux(piece.nom, element, prise, fichier.getvalue()))
-        if len(photos) < len(fichiers):
-            st.warning("Renseignez la date et la pièce de chaque photo avant de télécharger l'état des lieux.")
-            return
-        donnees_edl = DonneesEtatDesLieux(
-            sortie=sortie, date_etat=None if date_vide else date_edl, bailleur=details_sci["legal_name"] or "",
-            adresse_bailleur=str(details_sci["address"] or "").replace("\n", ", "), locataires=locataires,
-            adresse_logement=format_address(donnees.property), type_logement=donnees.property.property_type,
-            surface=texte_ou_vide(bail.surface), pieces_principales="" if pd.isna(bail.rooms) else str(int(float(bail.rooms))),
-            pieces=pieces_valides, compteurs=compteurs,
-            cles=[(str(row["Clé / accès"]), texte_ou_vide(row["Nombre"])) for _, row in cles.iterrows() if isinstance(row["Clé / accès"], str) and row["Clé / accès"].strip()],
-            date_entree=date_entree, observations=observations, mandataire=mandataire, grille_vetuste=grille_vetuste, photos=photos)
-        try:
-            pdf = generer_etat_des_lieux(donnees_edl)
-        except ValueError as exc:
-            st.error(str(exc))
-            return
-        type_nom = "sortie" if sortie else "entree"
-        libelle_type = "de sortie" if sortie else "d'entrée"
-        st.download_button(f"Télécharger l'état des lieux {libelle_type} à imprimer (PDF)", data=pdf, type="primary",
-                           file_name=f"etat_des_lieux_{type_nom}_{nom_fichier_sur(bail.property_name)}_{nom_fichier_sur(bail.last_name)}.pdf",
-                           mime="application/pdf", key=f"edl_pdf_{bail_id}")
-        st.caption("Complétez et signez l'état des lieux ensemble. Remettez un exemplaire à chaque partie à la signature, puis déposez le scan dans l'étape 5.")
+        etat_des_lieux_du_bail(bail, int(bail_id), details_sci, start)
 
     else:
         with st.form(f"lease_files_{bail_id}", clear_on_submit=True):
