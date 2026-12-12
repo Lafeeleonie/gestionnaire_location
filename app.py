@@ -445,7 +445,7 @@ def dashboard() -> None:
                 "À recevoir du locataire": data.locataire_a_recevoir,
                 "À couvrir par la CAF": data.caf_a_recevoir,
                 "État du mois": data.statut,
-                "Dont CAF reçue": data.caf_paid,
+                "CAF perçue": data.caf_paid,
                 "CAF prévue": data.caf_planned,
             })
             colonnes_montants = {
@@ -454,11 +454,15 @@ def dashboard() -> None:
                 "Reçu": "Total des règlements affectés à ce mois, y compris la CAF reçue.",
                 "À recevoir du locataire": "Part de l’échéance mensuelle encore à régler après déduction des paiements et de la CAF encore attendue.",
                 "À couvrir par la CAF": "CAF prévue moins CAF reçue, dans la limite de ce qu’il reste à encaisser pour l’échéance.",
-                "Dont CAF reçue": "Part de la colonne Reçu correspondant à la CAF affectée à ce mois.",
+                "CAF perçue": "Montant de CAF crédité pour le mois sélectionné.",
                 "CAF prévue": "Aide prévue pour le bail et le mois sélectionné.",
             }
             afficher_tableau(
                 view, hide_index=True, width="stretch",
+                column_order=(
+                    "Bien", "Loyer et charges", "CAF prévue", "CAF perçue", "Locataire",
+                    "État du mois", "Solde actuel du bail",
+                ),
                 column_config={
                     nom: st.column_config.NumberColumn(format="%.2f €", help=aide)
                     for nom, aide in colonnes_montants.items()

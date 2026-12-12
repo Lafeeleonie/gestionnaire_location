@@ -13,7 +13,7 @@
 
 ## Tableau de bord
 
-- **Suivi général** affiche le solde actuel par bail, fondé sur toutes ses écritures, ainsi que l'échéance du mois sélectionné, les règlements affectés à ce mois et son reste ventilé entre locataire et CAF. La part à couvrir par la CAF est limitée au reste de l'échéance. Les écritures détaillées restent accessibles dans **Par appartement**.
+- **Suivi général** affiche le loyer et les charges, la CAF prévue puis perçue, le locataire et l'état du mois. La dernière colonne affiche le solde actuel du bail, fondé sur toutes ses écritures. Le menu des colonnes donne accès au total reçu et au reste ventilé entre locataire et CAF. Les écritures détaillées restent accessibles dans **Par appartement**.
 
 ## Baux, documents et IRL
 
@@ -23,6 +23,8 @@
 - **Rappels** — `metier/alertes.py` signale les attestations d’assurance manquantes ou expirées et les diagnostics expirés.
 
 ## Dernière mise à jour
+
+- 12 décembre 2026 (Codex) — Colonnes du suivi général réordonnées avec le solde du bail en dernier. README actualisé en français et en anglais. AppTest vérifie l’ordre et les montants sur données fictives. Les 65 tests unitaires passent.
 
 - 12 décembre 2026 (Claude) — Lien vers le service ERRIAL de Géorisques pour générer l'état des risques. Il figure dans Appartements → Documents du logement et dans l'étape « 2. Annexes » quand ce document manque ou a expiré. L'aide précise les zones où il est obligatoire (L125-5 du code de l'environnement, Service-Public.fr F12239). Vérifications : tests `unittest` et AppTest des deux écrans. Point ouvert : l'application réclame encore l'état des risques pour tout logement, sans contrôler si la commune est exposée.
 
