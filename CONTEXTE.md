@@ -22,7 +22,7 @@
 
 - 12 décembre 2026 (Claude), déploiement en production de `master` :
   - le code de `80b0087` tourne sur le serveur ; les migrations ont repris les 3 DPE et ajouté les colonnes du contrat ;
-  - les chemins de fichiers enregistrés sous Windows (`data\\diagnostics\\…`) sont désormais lus en remplaçant `\\` par `/` ; les DPE repris redeviennent téléchargeables ;
+  - les chemins de fichiers enregistrés sous Windows (`data\diagnostics\…`) sont désormais lus en remplaçant `\` par `/` ; les DPE repris redeviennent téléchargeables ;
   - `.gitattributes` force les fins de ligne LF pour `*.sh`, `Dockerfile` et `.dockerignore` : une archive produite sous Windows avait cassé le conteneur de sauvegarde ;
   - `AGENTS.md` impose de travailler sur `master` sans nouvelle branche et de déployer après chaque commit poussé.
 
